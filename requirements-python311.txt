@@ -1,0 +1,27 @@
+# Requirements for Python 3.11 compatibility
+# These versions are verified working with the current project
+# Generated from working Python 3.14 environment (may work on 3.11)
+
+chronos-forecasting>=2.3.1
+timesfm>=2.0.2
+smartapi-python>=1.5.5
+python-dotenv>=1.0.0
+pydantic>=2.13.4
+pydantic-settings>=2.15.0
+pandas>=2.3.3
+numpy>=2.4.2
+torch>=2.13.0
+transformers>=5.15.1
+accelerate>=1.14.0
+einops>=0.8.2
+huggingface_hub>=1.28.0
+safetensors>=0.8.0
+pyotp>=2.10.0
+websocket-client>=1.9.0
+logzero>=1.7.0
+pytz>=2025.2
+pytest>=9.1.1
+
+# Note: Python 3.11 users may need to install torch with:
+# pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
+# or appropriate CUDA version

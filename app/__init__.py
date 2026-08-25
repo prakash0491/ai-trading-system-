@@ -1,0 +1,1 @@
+"""AI Trading Research System - Indian Stock Market Forecasting and Paper Trading"""
