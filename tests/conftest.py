@@ -9,6 +9,11 @@ os.environ.setdefault("MKL_NUM_THREADS", "2")
 
 
 def pytest_configure(config):
+    # Windows sandbox and desktop users can share TEMP but have different ACLs.
+    if os.name == "nt" and "PYTEST_DEBUG_TEMPROOT" not in os.environ:
+        temp = config.rootpath / ".pytest_cache" / "paper-tmp"
+        temp.mkdir(parents=True, exist_ok=True)
+        os.environ["PYTEST_DEBUG_TEMPROOT"] = str(temp)
     for marker in ("unit", "integration", "chronos", "timesfm", "model_loading"):
         config.addinivalue_line("markers", marker)
 
