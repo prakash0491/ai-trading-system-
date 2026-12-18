@@ -26,6 +26,7 @@ class Journal:
         self.book = PaperTrader(RiskEngine(settings), fees)
         self.failed = True
         self.count = 0
+        self.bars = []
         try:
             self.db.execute("PRAGMA synchronous=FULL")
             self.db.execute("CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)")
@@ -49,7 +50,10 @@ class Journal:
             raise
 
     def _apply(self, event):
-        if "bar" in event:
+        if "note" in event:
+            self.book.log(pd.Timestamp(event["when"]), event["action"], event["note"])
+        elif "bar" in event:
+            self.bars.append(event)
             self.book.on_bar(pd.Timestamp(event["start"]).tz_convert("Asia/Kolkata"),
                              SimpleNamespace(**event["bar"]))
         elif "signal" in event:
@@ -68,13 +72,20 @@ class Journal:
         self.count += 1
         self.failed = False
 
-    def bar(self, when, bar):
+    def note(self, when, action, reason):
+        self._commit(dict(when=when.isoformat(), action=action, note=reason))
+
+    @staticmethod
+    def event(when, bar):
         if when.tzinfo is None:
             raise ValueError("Timezone required")
         values = {k: float(getattr(bar, k)) for k in ("open","high","low","close","volume")}
         if not all(math.isfinite(x) for x in values.values()):
             raise ValueError("Invalid paper bar")
-        self._commit(dict(start=when.isoformat(), bar=values))
+        return dict(start=when.isoformat(), bar=values)
+
+    def bar(self, when, bar):
+        self._commit(self.event(when, bar))
 
     def signal(self, signal):
         data = asdict(signal)

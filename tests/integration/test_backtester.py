@@ -95,3 +95,34 @@ def test_cost_stress():
     assert obj.run(prices()).metrics.net_pnl == 0
     obj.configure_costs(slippage_percent=.1)
     assert obj.run(prices()).metrics.net_pnl < 0
+
+
+def test_journal_prefix_replay_and_tamper(tmp_path):
+    path = tmp_path/"simulation.db"
+    frame = prices()
+    pending = fixture().resume(frame.iloc[:50], path)
+    assert pending.pending and not pending.unresolved
+    opened = fixture().resume(frame.iloc[:52], path)
+    assert opened.unresolved and opened.exposure["quantity"] > 0
+    with pytest.raises(ValueError, match="history"):
+        fixture().resume(frame.iloc[:51], path)
+    tampered = frame.copy()
+    tampered.iloc[0, 0] = 99.9
+    with pytest.raises(ValueError, match="history"):
+        fixture().resume(tampered, path)
+    resumed = fixture().resume(frame, path)
+    replay = fixture().run(frame)
+    assert resumed.trades == replay.trades and resumed.equity_curve == replay.equity_curve
+    assert resumed.trades == fixture().resume(frame, path).trades
+    assert not resumed.unresolved
+
+
+def test_cli_paper_only(tmp_path):
+    from run import main
+    csv = tmp_path/"bars.csv"
+    prices().to_csv(csv, index_label="timestamp")
+    args = [str(csv), "--output", str(tmp_path/"result.json"), "--journal", str(tmp_path/"trial.db")]
+    result = main(args)
+    assert not result.trades and result.metrics.final_capital == 1000
+    with pytest.raises(SystemExit):
+        main(args)

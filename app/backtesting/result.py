@@ -140,6 +140,9 @@ class BacktestResult:
     generated_at: str
     decisions: list = field(default_factory=list)
     unresolved: bool = False
+    pending: bool = False
+    exposure: dict = field(default_factory=dict)
+    risk: dict = field(default_factory=dict)
     
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -149,12 +152,19 @@ class BacktestResult:
             "equity_curve": self.equity_curve,
             "decisions": self.decisions,
             "unresolved": self.unresolved,
+            "pending": self.pending,
+            "exposure": self.exposure,
+            "risk": self.risk,
             "generated_at": self.generated_at
         }
     
     def to_json(self, filepath: str) -> None:
-        with open(filepath, 'w') as f:
-            json.dump(self.to_dict(), f, indent=2, default=str)
+        payload = self.to_dict()
+        if payload["metrics"]["profit_factor"] == float("inf"):
+            payload["metrics"]["profit_factor"] = None
+        content = json.dumps(payload, indent=2, default=str, allow_nan=False)
+        with open(filepath, 'x', encoding="utf-8") as f:
+            f.write(content)
 
 
 def create_backtest_result(

@@ -43,10 +43,18 @@ class BacktestEngine:
             raise ValueError(f"Unsupported mode {mode}")
         self.strategy_mode = mode
 
+    def resume(self, df, path, *, halt=False, **options):
+        """Replay an append-only CSV without inventing fills at the file boundary."""
+        from contextlib import closing
+        from app.trading.journal import Journal
+        with closing(Journal(path, self.settings, self.fees, self.strategy_mode)) as journal:
+            return self.run_modes(df, {"single": self.strategy_mode}, journal=journal,
+                                  halt=halt, **options)["single"]
+
     def run(self, df, **options):
         return self.run_modes(df, {"single": self.strategy_mode}, **options)["single"]
 
-    def run_modes(self, df, modes, *, as_of=None, sessions=None):
+    def run_modes(self, df, modes, *, as_of=None, sessions=None, journal=None, halt=False):
         if not isinstance(df.index, pd.DatetimeIndex) or df.index.tz is None or df.index.hasnans:
             raise ValueError("Expected timezone-aware timestamps")
         step = pd.Timedelta(minutes={"ONE_MINUTE": 1, "FIVE_MINUTE": 5,
@@ -75,12 +83,26 @@ class BacktestEngine:
         if df.empty:
             raise ValueError("No market data")
         books = {name: PaperTrader(create_risk_engine(self.settings), self.fees) for name in modes}
+        prefix = 0
+        if journal:
+            books = {"single": journal.book}
+            prefix = len(journal.bars)
+            if len(df) < prefix or any(journal.event(row.Index, row) != saved
+                                       for row, saved in zip(df.itertuples(), journal.bars)):
+                raise ValueError("Input must retain the exact journal history")
+            if halt and not journal.book.risk_engine.locked:
+                journal.halt(journal.book.last_bar + step if prefix else df.index[0])
         features = self.indicators.calculate_all(df)
         prices = df.close.to_numpy()
         for i, bar in enumerate(df.itertuples()):
-            terminal = i == len(df)-1
-            for book in books.values():
-                book.on_bar(bar.Index, bar, terminal=terminal)
+            if i < prefix:
+                continue
+            terminal = journal is None and i == len(df)-1
+            if journal:
+                journal.bar(bar.Index, bar)
+            else:
+                for book in books.values():
+                    book.on_bar(bar.Index, bar, terminal=terminal)
             if terminal or i < 49:
                 continue
             warmup = max(self.settings.CHRONOS_CONTEXT_LENGTH, self.settings.TIMESFM_CONTEXT_LENGTH)
@@ -90,7 +112,7 @@ class BacktestEngine:
             if (i+1 < warmup or bar.Index + (1+horizon)*step > exit_at
                     or bar.volume == 0):
                 for book in books.values():
-                    book.log(bar.Index + step, "SKIP", "warmup, volume or time")
+                    (journal.note if journal else book.log)(bar.Index + step, "SKIP", "warmup, volume or time")
                 continue
             latest = self.indicators.get_latest_indicators(features.iloc[:i+1])
             forecasts = {}
@@ -99,7 +121,7 @@ class BacktestEngine:
                 if book.position:
                     continue
                 if book.risk_engine.budget() <= 2*book.fees.minimum:
-                    book.log(bar.Index + step, "SKIP", "risk limit or fee floor")
+                    (journal.note if journal else book.log)(bar.Index + step, "SKIP", "risk limit or fee floor")
                     continue
                 for key, model in (("CHRONOS", self.chronos), ("TIMESFM", self.timesfm)):
                     if key in mode and key not in forecasts:
@@ -108,11 +130,11 @@ class BacktestEngine:
                             forecasts[key] = model.forecast(prices[max(0, i+1-size):i+1].copy())
                         except (TimeoutError, RuntimeError, OSError):
                             forecasts[key] = None
-                            book.log(bar.Index + step, "ALERT", key+" unavailable")
+                            (journal.note if journal else book.log)(bar.Index + step, "ALERT", key+" unavailable")
                 chronos = forecasts.get("CHRONOS") if "CHRONOS" in mode else None
                 timesfm = forecasts.get("TIMESFM") if "TIMESFM" in mode else None
                 signal = self.signal_engine.generate_signal(chronos, timesfm, latest, mode=mode)
-                book.queue(signal)
+                (journal.signal if journal else book.queue)(signal)
         return {name: self._result(book, modes[name]) for name, book in books.items()}
 
     def _result(self, book, mode):
@@ -136,6 +158,13 @@ class BacktestEngine:
         result = create_backtest_result(config, book.trades, metrics, curve)
         result.decisions = book.decisions
         result.unresolved = book.position is not None
+        result.pending = book.pending is not None
+        result.risk = book.risk_engine.get_status()
+        if book.position:
+            result.exposure = dict(entry=book.position.entry_price, quantity=book.position.quantity,
+                                   stop=book.position.stop_loss, target=book.position.target_price,
+                                   entry_time=book.position.entry_time.isoformat())
+            result.metrics.final_capital = curve[-1]["equity"]
         return result
 
 
