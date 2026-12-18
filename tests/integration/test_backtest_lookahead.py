@@ -9,7 +9,7 @@ from run_baseline_backtest_v2 import create_synthetic_data
 
 
 def engine():
-    obj = BacktestEngine(Settings(CHRONOS_CONTEXT_LENGTH=50, TIMESFM_CONTEXT_LENGTH=50))
+    obj = BacktestEngine(Settings(INITIAL_CAPITAL=100000, CHRONOS_CONTEXT_LENGTH=50, TIMESFM_CONTEXT_LENGTH=50))
     obj.set_strategy_mode("CHRONOS_ONLY")
     obj.contexts = []
     obj.chronos.forecast = lambda ctx: obj.contexts.append(ctx.tolist())

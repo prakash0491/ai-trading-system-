@@ -44,7 +44,7 @@ class Settings(BaseSettings):
     
     # Strategy Configuration
     FORECAST_HORIZON: int = 12  # 12 * 5min = 60min
-    MAX_HOLDING_CANDLES: int = 12  # Maximum holding period in candles
+    MAX_HOLDING_CANDLES: int = Field(default=12, gt=0)  # Maximum holding period in candles
     
     # FinBERT Configuration
     FINBERT_ENABLED: bool = False  # Disabled - no news source implemented
@@ -56,10 +56,10 @@ class Settings(BaseSettings):
     DAILY_LOSS_LIMIT: float = 60.0  # INR
     MAX_TRADES_PER_DAY: int = 8
     MAX_OPEN_POSITIONS: int = 1
-    FORCE_EXIT_TIME: str = "15:00"  # IST
+    FORCE_EXIT_TIME: str = Field(default="15:00", pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")  # IST
     
     # Capital Configuration
-    INITIAL_CAPITAL: float = 1000.0  # INR
+    INITIAL_CAPITAL: float = Field(default=1000.0, gt=0, allow_inf_nan=False)  # INR
     
     # Data Paths
     DATA_DIR: Path = Path("data")

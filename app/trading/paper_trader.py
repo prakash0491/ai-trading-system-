@@ -37,9 +37,17 @@ class PaperTrader:
     def log(self, when, action, reason):
         self.decisions.append(dict(timestamp=when.isoformat(), action=action, reason=reason))
 
+    def halt(self, when):
+        self.risk_engine.locked = True
+        self.pending = None
+        self.log(when, "ALERT", "halted, awaiting executable quote" if self.position else "halted")
+
     def queue(self, signal):
         """Called only after evaluating a finished bar. Never fill retroactively."""
         when = self.last_bar + self.interval
+        if self.risk_engine.locked:
+            self.log(when, "SKIP", "halted")
+            return
         if signal.signal != "LONG" or self.position or self.pending:
             self.log(when, "SKIP", signal.reason if signal.signal != "LONG" else "busy")
             return
@@ -53,7 +61,7 @@ class PaperTrader:
         entry = self.fees.fill(price, "BUY")
         stop, target = money(entry - 1.5*atr), money(entry + 3*atr)
         risk = self.risk_engine
-        budget = min(self.settings.MAX_RISK_PER_TRADE, self.settings.DAILY_LOSS_LIMIT + risk.daily_pnl)
+        budget = risk.budget()
         forecasts = [f["median_final"] for f in (signal.chronos_forecast, signal.timesfm_forecast) if f]
         economic_exit = min([target, *forecasts])
         qty = self.fees.quantity(entry, stop, economic_exit, risk.capital * .9, budget, 100)
@@ -94,6 +102,8 @@ class PaperTrader:
         self.risk_engine.record_trade_close(net)
         self.position = None
         self.log(when, "SELL", reason)
+        if reason == "LATE_EXIT":
+            self.halt(when)
 
     def get_portfolio_value(self, price):
         pos = self.position
@@ -107,20 +117,29 @@ class PaperTrader:
     def on_bar(self, start, bar, *, terminal=False):
         if self.last_bar is not None and start <= self.last_bar:
             raise ValueError("Duplicate or out-of-order paper bar")
+        if (not all(isfinite(x) for x in (bar.open, bar.high, bar.low, bar.close, bar.volume))
+                or not 0 < bar.low <= min(bar.open, bar.close) <= max(bar.open, bar.close) <= bar.high
+                or bar.volume < 0):
+            raise ValueError("Invalid execution bar")
         end = start + self.interval
         self.risk_engine.advance(start)
         self.last_bar = start
         order, self.pending = self.pending, None
         tradable = bar.volume > 0
         if order:
-            if tradable and order[0] == start and not self.risk_engine.should_force_exit(start):
+            horizon = max(self.settings.FORECAST_HORIZON, self.settings.MAX_HOLDING_CANDLES)
+            last = start + horizon*self.interval
+            if (tradable and order[0] == start and last.date() == start.date()
+                    and not self.risk_engine.should_force_exit(last - timedelta(microseconds=1))):
                 self._enter(start, float(bar.open), order[1])
             else:
                 self.log(start, "SKIP", "expired or untradable")
         pos = self.position
         if pos and tradable:
             pos.bars += 1
-            if start.date() != pos.entry_time.date() or self.risk_engine.should_force_exit(start):
+            if self.risk_engine.locked:
+                self.close(start, float(bar.open), "RISK_HALT")
+            elif start.date() != pos.entry_time.date() or self.risk_engine.should_force_exit(start):
                 self.close(start, float(bar.open), "LATE_EXIT")
             elif bar.low <= pos.stop_loss:
                 self.close(end, min(float(bar.open), pos.stop_loss), "STOP_LOSS")
@@ -133,6 +152,11 @@ class PaperTrader:
             elif terminal:
                 self.close(end, float(bar.close), "END_OF_DATA")
         equity = self.get_portfolio_value(float(bar.close))
+        halted = self.risk_engine.observe(equity)
+        if halted and self.position and tradable:
+            self.close(end, float(bar.close), "RISK_HALT")
+        if self.position and not tradable:
+            self.log(end, "ALERT", "unresolved position, no executable quote")
         self.peak = max(self.peak, equity)
         dd = money(self.peak - equity)
         self.equity_curve.append(dict(timestamp=end.isoformat(), equity=equity,

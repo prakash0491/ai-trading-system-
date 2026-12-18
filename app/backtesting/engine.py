@@ -98,10 +98,17 @@ class BacktestEngine:
                 book = books[name]
                 if book.position:
                     continue
+                if book.risk_engine.budget() <= 2*book.fees.minimum:
+                    book.log(bar.Index + step, "SKIP", "risk limit or fee floor")
+                    continue
                 for key, model in (("CHRONOS", self.chronos), ("TIMESFM", self.timesfm)):
                     if key in mode and key not in forecasts:
                         size = getattr(self.settings, key+"_CONTEXT_LENGTH")
-                        forecasts[key] = model.forecast(prices[max(0, i+1-size):i+1].copy())
+                        try:
+                            forecasts[key] = model.forecast(prices[max(0, i+1-size):i+1].copy())
+                        except (TimeoutError, RuntimeError, OSError):
+                            forecasts[key] = None
+                            book.log(bar.Index + step, "ALERT", key+" unavailable")
                 chronos = forecasts.get("CHRONOS") if "CHRONOS" in mode else None
                 timesfm = forecasts.get("TIMESFM") if "TIMESFM" in mode else None
                 signal = self.signal_engine.generate_signal(chronos, timesfm, latest, mode=mode)
@@ -115,7 +122,7 @@ class BacktestEngine:
             symbol=s.SYMBOL, timeframe=s.TIMEFRAME, period_start=curve[0]["timestamp"],
             period_end=curve[-1]["timestamp"], initial_capital=s.INITIAL_CAPITAL,
             max_risk_per_trade=s.MAX_RISK_PER_TRADE, daily_loss_limit=s.DAILY_LOSS_LIMIT,
-            max_trades_per_day=s.MAX_TRADES_PER_DAY, max_open_positions=s.MAX_OPEN_POSITIONS,
+            max_trades_per_day=min(s.MAX_TRADES_PER_DAY, 2), max_open_positions=1,
             force_exit_time=s.FORCE_EXIT_TIME, strategy_mode=mode, brokerage=fees.brokerage,
             stt=fees.stt, exchange_charges=fees.exchange_charges, gst=fees.gst,
             stamp_duty=fees.stamp_duty, slippage_percent=fees.slippage_percent,

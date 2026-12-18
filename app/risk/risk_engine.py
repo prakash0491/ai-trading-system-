@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from pydantic import BaseModel, Field, field_validator
 
 from app.config import Settings, get_settings
+from app.economics import money
+from app.utils.time_utils import IST
 
 logger = logging.getLogger(__name__)
 
@@ -68,12 +70,39 @@ class RiskEngine:
     
         self.event_time = None
         self.capital = self.settings.INITIAL_CAPITAL
+        self.day_start = self.week_start = self.peak = self.capital
+        self.losses = 0
+        self.day_halt = self.week_halt = self.locked = False
+
+    def observe(self, equity):
+        """Latch breaches even if the next observed price recovers."""
+        self.peak = max(self.peak, equity)
+        daily = min(self.settings.DAILY_LOSS_LIMIT, self.day_start*.005)
+        self.day_halt |= equity <= self.day_start - daily or self.losses >= 2
+        self.week_halt |= equity <= self.week_start*.99
+        self.locked |= equity <= self.peak*.97
+        return self.locked or self.week_halt or self.day_halt
+
+    def budget(self):
+        if (self.locked or self.day_halt or self.week_halt or self.open_positions
+                or self.trades_today >= min(2, self.settings.MAX_TRADES_PER_DAY)):
+            return 0.
+        day_limit = min(self.settings.DAILY_LOSS_LIMIT, self.day_start*.005)
+        return max(0., min(
+            self.settings.MAX_RISK_PER_TRADE, min(self.day_start, self.capital)*.0025,
+            self.capital-self.day_start+day_limit,
+            self.capital-self.week_start*.99, self.capital-self.peak*.97))
+
 
     def advance(self, when):
         if when.tzinfo is None or (self.event_time and when < self.event_time):
             raise ValueError("Expected ordered, aware events")
+        when = when.astimezone(IST)
         if self.event_time is None:
             self.last_reset_date = when.date()
+        elif self.event_time.isocalendar()[:2] != when.isocalendar()[:2]:
+            self.week_start = self.capital
+            self.week_halt = False
         self.event_time = when
         self._reset_daily_counters()
 
@@ -82,7 +111,9 @@ class RiskEngine:
         today = (self.event_time or datetime.now()).date()
         if today > self.last_reset_date:
             self.daily_pnl = 0.0
-            self.trades_today = 0
+            self.trades_today = self.losses = 0
+            self.day_start = self.capital
+            self.day_halt = False
             self.last_reset_date = today
             logger.info("Daily risk counters reset")
     
@@ -144,7 +175,7 @@ class RiskEngine:
         if self._is_near_force_exit():
             return RiskCheckResult(
                 approved=False,
-                reason="Near force exit time (15:15 IST), no new trades",
+                reason="Near force exit time, no new trades",
                 risk_per_share=risk_per_share
             )
         
@@ -191,8 +222,8 @@ class RiskEngine:
             now_minutes = now.hour * 60 + now.minute
             
             return (exit_minutes - now_minutes) <= 15
-        except Exception:
-            return False
+        except (TypeError, ValueError):
+            return True
     
     def record_trade_open(self):
         """Record trade opening"""
@@ -202,14 +233,21 @@ class RiskEngine:
     def record_trade_close(self, pnl: float):
         """Record trade closing with P&L"""
         self.open_positions = max(0, self.open_positions - 1)
-        self.daily_pnl += pnl
-        self.capital = round(self.capital + pnl, 2)
+        self.daily_pnl = money(self.daily_pnl + pnl)
+        self.capital = money(self.capital + pnl)
+        self.losses += int(pnl < 0)
+        self.observe(self.capital)
         logger.info(f"Trade closed: P&L ₹{pnl:.2f}, Daily P&L ₹{self.daily_pnl:.2f}")
     
     def get_status(self) -> dict:
         """Get current risk engine status"""
         self._reset_daily_counters()
         return {
+            "capital": self.capital,
+            "remaining_budget": self.budget(),
+            "locked": self.locked,
+            "day_halt": self.day_halt,
+            "week_halt": self.week_halt,
             "daily_pnl": self.daily_pnl,
             "trades_today": self.trades_today,
             "open_positions": self.open_positions,
@@ -229,8 +267,8 @@ class RiskEngine:
             now = check_time.time()
             exit_time = time(exit_hour, exit_min)
             return now >= exit_time
-        except Exception:
-            return False
+        except (TypeError, ValueError):
+            return True
 
 
 def create_risk_engine(settings: Optional[Settings] = None) -> RiskEngine:
