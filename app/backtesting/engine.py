@@ -1,5 +1,7 @@
 """Single event loop for historical and paper replay, with independent portfolios."""
 from dataclasses import asdict, replace
+from datetime import time
+import pandas as pd
 
 from app.backtesting.metrics import calculate_metrics
 from app.backtesting.result import BacktestConfig, create_backtest_result
@@ -39,14 +41,35 @@ class BacktestEngine:
             raise ValueError(f"Unsupported mode {mode}")
         self.strategy_mode = mode
 
-    def run(self, df):
-        return self.run_modes(df, {"single": self.strategy_mode})["single"]
+    def run(self, df, **options):
+        return self.run_modes(df, {"single": self.strategy_mode}, **options)["single"]
 
-    def run_modes(self, df, modes):
+    def run_modes(self, df, modes, *, as_of=None, sessions=None):
+        if not isinstance(df.index, pd.DatetimeIndex) or df.index.tz is None or df.index.hasnans:
+            raise ValueError("Expected timezone-aware timestamps")
+        step = pd.Timedelta(minutes={"ONE_MINUTE": 1, "FIVE_MINUTE": 5,
+                                    "FIFTEEN_MINUTE": 15}[self.settings.TIMEFRAME])
+        cutoff = pd.Timestamp.now(tz=IST) if as_of is None else pd.Timestamp(as_of)
+        if cutoff.tzinfo is None:
+            raise ValueError("Use timezone-aware decision time")
+        df = df.tz_convert(IST)
+        df = df[df.index + step <= cutoff].between_time(
+            self.settings.MARKET_OPEN, self.settings.MARKET_CLOSE, inclusive="left")
+        if sessions is not None:
+            if not all(day.isoformat() in sessions for day in df.index.date):
+                raise ValueError("Unexpected session date")
+        elif any(df.index.day_of_week >= 5):
+            raise ValueError("Unexpected weekend session")
+        offsets = df.index - df.index.normalize() - pd.Timedelta(self.settings.MARKET_OPEN + ":00")
+        if (offsets % step != pd.Timedelta(0)).any():
+            raise ValueError("Off-grid timestamp")
+        gaps = df.index.to_series().diff()
+        intraday = df.index.to_series().dt.normalize().diff() == pd.Timedelta(0)
+        if (intraday & (gaps != step)).any():
+            raise ValueError("Missing or duplicate intraday bar")
         validation = self.validator.validate_dataframe(df)
         if not validation:
             raise ValueError(validation.errors)
-        df = df.tz_convert(IST).between_time(self.settings.MARKET_OPEN, self.settings.MARKET_CLOSE)
         if df.empty:
             raise ValueError("No market data")
         books = {name: PaperTrader(create_risk_engine(self.settings), self.fees) for name in modes}
@@ -57,6 +80,15 @@ class BacktestEngine:
             for book in books.values():
                 book.on_bar(bar.Index, bar, terminal=terminal)
             if terminal or i < 49:
+                continue
+            warmup = max(self.settings.CHRONOS_CONTEXT_LENGTH, self.settings.TIMESFM_CONTEXT_LENGTH)
+            exit_at = pd.Timestamp.combine(bar.Index.date(), time.fromisoformat(
+                self.settings.FORCE_EXIT_TIME)).tz_localize(IST)
+            horizon = max(self.settings.MAX_HOLDING_CANDLES, self.settings.FORECAST_HORIZON)
+            if (i+1 < warmup or bar.Index + (1+horizon)*step > exit_at
+                    or bar.volume == 0):
+                for book in books.values():
+                    book.log(bar.Index + step, "SKIP", "warmup, volume or time")
                 continue
             latest = self.indicators.get_latest_indicators(features.iloc[:i+1])
             forecasts = {}

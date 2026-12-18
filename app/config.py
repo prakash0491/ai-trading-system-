@@ -54,7 +54,7 @@ class Settings(BaseSettings):
     DAILY_LOSS_LIMIT: float = 60.0  # INR
     MAX_TRADES_PER_DAY: int = 8
     MAX_OPEN_POSITIONS: int = 1
-    FORCE_EXIT_TIME: str = "15:15"  # IST
+    FORCE_EXIT_TIME: str = "15:00"  # IST
     
     # Capital Configuration
     INITIAL_CAPITAL: float = 1000.0  # INR
@@ -66,7 +66,7 @@ class Settings(BaseSettings):
     
     # Market Hours (IST)
     MARKET_OPEN: str = "09:15"
-    MARKET_CLOSE: str = "15:15"
+    MARKET_CLOSE: str = "15:15"  # end of simulation window, not a broker deadline
     
     # Logging
     LOG_LEVEL: str = "INFO"

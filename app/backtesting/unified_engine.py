@@ -7,8 +7,8 @@ class UnifiedBacktestEngine(BacktestEngine):
         "Chronos-2 Only", "TimesFM 2.5 Only", "Chronos-2 + TimesFM Agreement",
         "Chronos-2 + TimesFM + Technical"), BacktestEngine.STRATEGY_MODES, strict=True))
 
-    def run(self, df):
-        return self.run_modes(df, self.EXPERIMENT_CONFIG)
+    def run(self, df, **options):
+        return self.run_modes(df, self.EXPERIMENT_CONFIG, **options)
 
 
 def create_unified_backtest_engine(settings=None):

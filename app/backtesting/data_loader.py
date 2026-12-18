@@ -54,6 +54,8 @@ class HistoricalDataLoader:
         
         df = pd.read_csv(path)
         
+        if df.empty:
+            raise ValueError("Empty data")
         # Validate columns
         missing = [c for c in EXPECTED_COLUMNS if c not in df.columns]
         if missing:
@@ -81,18 +83,14 @@ class HistoricalDataLoader:
         """Parse and normalize timestamps to IST"""
         df = df.copy()
         
-        # Parse timestamp column
-        df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True)
-        
-        # Convert to target timezone
-        target_tz = pytz.timezone(timezone) if timezone else self.timezone
-        df["timestamp"] = df["timestamp"].dt.tz_convert(target_tz)
-        
-        # Set as index
-        df = df.set_index("timestamp")
-        
-        return df
-    
+        # Naive timestamps belong to the declared source, never silently to UTC.
+        timestamps = pd.to_datetime(df["timestamp"], errors="raise")
+        if timestamps.dt.tz is None:
+            timestamps = timestamps.dt.tz_localize(timezone or self.timezone,
+                                                   ambiguous="raise", nonexistent="raise")
+        df["timestamp"] = timestamps.dt.tz_convert(IST)
+        return df.set_index("timestamp")
+
     def get_market_hours_data(self, df: pd.DataFrame) -> pd.DataFrame:
         """Filter to market hours only (09:15-15:15 IST)"""
         market_open = pd.Timestamp("09:15").time()

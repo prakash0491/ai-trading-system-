@@ -129,6 +129,10 @@ class CandleValidator:
         if errors:
             return ValidationResult(False, errors, warnings)
         
+        if df.empty or not all(pd.api.types.is_numeric_dtype(df[c]) for c in required_columns):
+            return ValidationResult(False, ["Expected numeric OHLCV records"], [])
+        if not np.isfinite(df[required_columns].to_numpy(dtype=float)).all():
+            errors.append("Nonfinite candle")
         # Check for NaN
         nan_cols = df[required_columns].columns[df[required_columns].isna().any()].tolist()
         if nan_cols:
