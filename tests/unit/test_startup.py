@@ -42,3 +42,12 @@ def test_baselines(monkeypatch, tmp_path):
         results = module.run_experiments(frame, engine)
         assert set(results) == set(engine.EXPERIMENT_CONFIG)
         assert all(not result.trades for result in results.values())
+
+
+@pytest.mark.parametrize("option", [
+    {"MAX_OPEN_POSITIONS":2}, {"MAX_TRADES_PER_DAY":3}, {"FORCE_EXIT_TIME":"26:00"},
+    {"FINBERT_ENABLED":True}, {"ENVIRONMENT":"production"}, {"INITIAL_CAPITAL":float("nan")},
+    {"MAX_RISK_PER_TRADE":-1}, {"CHRONOS_CONTEXT_LENGTH":0}])
+def test_reject_unsupported_configuration(option):
+    with pytest.raises(ValueError):
+        Settings(**option)

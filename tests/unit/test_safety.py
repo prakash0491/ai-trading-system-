@@ -329,7 +329,7 @@ class TestMaxTradesLimit:
     
     def test_max_trades_not_reached_allows_trade(self):
         """Under max trades should allow trade"""
-        self.risk_engine.trades_today = 7
+        self.risk_engine.trades_today = 1
         
         proposal = TradeProposal(
             symbol="RELIANCE",

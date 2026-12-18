@@ -33,6 +33,7 @@ class PaperTrader:
         self.position = self.pending = self.last_bar = None
         self.trades, self.equity_curve, self.decisions = [], [], []
         self.peak = self.settings.INITIAL_CAPITAL
+        self.delay_bars = 0
 
     def log(self, when, action, reason):
         self.decisions.append(dict(timestamp=when.isoformat(), action=action, reason=reason))
@@ -51,7 +52,7 @@ class PaperTrader:
         if signal.signal != "LONG" or self.position or self.pending:
             self.log(when, "SKIP", signal.reason if signal.signal != "LONG" else "busy")
             return
-        self.pending = (when, signal)
+        self.pending = (when + self.delay_bars*self.interval, signal)
         self.log(when, "PENDING", signal.reason)
 
     def _enter(self, when, price, signal):
@@ -126,7 +127,9 @@ class PaperTrader:
         self.last_bar = start
         order, self.pending = self.pending, None
         tradable = bar.volume > 0
-        if order:
+        if order and order[0] > start and not terminal:
+            self.pending = order
+        elif order:
             horizon = max(self.settings.FORECAST_HORIZON, self.settings.MAX_HOLDING_CANDLES)
             last = start + horizon*self.interval
             if (tradable and order[0] == start and last.date() == start.date()

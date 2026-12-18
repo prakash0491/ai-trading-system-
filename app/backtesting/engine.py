@@ -25,6 +25,11 @@ class BacktestEngine:
 
     def __init__(self, settings=None):
         self.settings = settings or get_settings()
+        if (self.settings.CHRONOS_PREDICTION_LENGTH != self.settings.FORECAST_HORIZON
+                or self.settings.TIMESFM_PREDICTION_LENGTH != self.settings.FORECAST_HORIZON):
+            raise ValueError("Forecast horizons must agree")
+        if not self.settings.MARKET_OPEN < self.settings.FORCE_EXIT_TIME <= self.settings.MARKET_CLOSE:
+            raise ValueError("Exit must fall within the session")
         self.chronos = ChronosForecaster()
         self.timesfm = TimesFMForecaster()
         self.signal_engine = SignalEngine()
@@ -54,7 +59,9 @@ class BacktestEngine:
     def run(self, df, **options):
         return self.run_modes(df, {"single": self.strategy_mode}, **options)["single"]
 
-    def run_modes(self, df, modes, *, as_of=None, sessions=None, journal=None, halt=False):
+    def run_modes(self, df, modes, *, as_of=None, sessions=None, journal=None, halt=False, evaluate_from=None, delay_bars=0):
+        if not modes or any(mode not in self.ALL_MODES for mode in modes.values()):
+            raise ValueError("Unsupported paper strategy")
         if not isinstance(df.index, pd.DatetimeIndex) or df.index.tz is None or df.index.hasnans:
             raise ValueError("Expected timezone-aware timestamps")
         step = pd.Timedelta(minutes={"ONE_MINUTE": 1, "FIVE_MINUTE": 5,
@@ -83,6 +90,10 @@ class BacktestEngine:
         if df.empty:
             raise ValueError("No market data")
         books = {name: PaperTrader(create_risk_engine(self.settings), self.fees) for name in modes}
+        if delay_bars not in (0, 1) or (journal and (delay_bars or evaluate_from)):
+            raise ValueError("Unsupported replay options")
+        for book in books.values():
+            book.delay_bars = delay_bars
         prefix = 0
         if journal:
             books = {"single": journal.book}
@@ -95,7 +106,7 @@ class BacktestEngine:
         features = self.indicators.calculate_all(df)
         prices = df.close.to_numpy()
         for i, bar in enumerate(df.itertuples()):
-            if i < prefix:
+            if i < prefix or (evaluate_from and bar.Index.date() < evaluate_from):
                 continue
             terminal = journal is None and i == len(df)-1
             if journal:
@@ -109,7 +120,7 @@ class BacktestEngine:
             exit_at = pd.Timestamp.combine(bar.Index.date(), time.fromisoformat(
                 self.settings.FORCE_EXIT_TIME)).tz_localize(IST)
             horizon = max(self.settings.MAX_HOLDING_CANDLES, self.settings.FORECAST_HORIZON)
-            if (i+1 < warmup or bar.Index + (1+horizon)*step > exit_at
+            if (i+1 < warmup or bar.Index + (1+horizon+delay_bars)*step > exit_at
                     or bar.volume == 0):
                 for book in books.values():
                     (journal.note if journal else book.log)(bar.Index + step, "SKIP", "warmup, volume or time")
@@ -118,7 +129,7 @@ class BacktestEngine:
             forecasts = {}
             for name, mode in modes.items():
                 book = books[name]
-                if book.position:
+                if book.position or book.pending:
                     continue
                 if book.risk_engine.budget() <= 2*book.fees.minimum:
                     (journal.note if journal else book.log)(bar.Index + step, "SKIP", "risk limit or fee floor")
@@ -133,6 +144,8 @@ class BacktestEngine:
                             (journal.note if journal else book.log)(bar.Index + step, "ALERT", key+" unavailable")
                 chronos = forecasts.get("CHRONOS") if "CHRONOS" in mode else None
                 timesfm = forecasts.get("TIMESFM") if "TIMESFM" in mode else None
+                if any(forecasts.get(k) is None for k in ("CHRONOS", "TIMESFM") if k in mode):
+                    (journal.note if journal else book.log)(bar.Index + step, "ALERT", "required forecast missing")
                 signal = self.signal_engine.generate_signal(chronos, timesfm, latest, mode=mode)
                 (journal.signal if journal else book.queue)(signal)
         return {name: self._result(book, modes[name]) for name, book in books.items()}
