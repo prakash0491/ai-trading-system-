@@ -1,27 +1,22 @@
-"""Pytest configuration for proper test isolation"""
+"""Tests run without network access, using local weights for model tests."""
+import os
+
 import pytest
 
-# Markers for test categorization
-def pytest_configure(config):
-    config.addinivalue_line("markers", "unit: Unit tests (fast, no external deps)")
-    config.addinivalue_line("markers", "integration: Integration tests (requires models)")
-    config.addinivalue_line("markers", "chronos: Chronos model tests")
-    config.addinivalue_line("markers", "timesfm: TimesFM model tests")
-    config.addinivalue_line("markers", "slow: Slow tests")
-    config.addinivalue_line("markers", "model_loading: Tests that load ML models")
+os.environ["HF_HUB_OFFLINE"] = "1"
+os.environ.setdefault("OMP_NUM_THREADS", "2")
+os.environ.setdefault("MKL_NUM_THREADS", "2")
 
-# Force sequential execution for model-loading tests
-def pytest_collection_modifyitems(config, items):
-    # Add markers based on test location
+
+def pytest_configure(config):
+    for marker in ("unit", "integration", "chronos", "timesfm", "model_loading"):
+        config.addinivalue_line("markers", marker)
+
+
+def pytest_collection_modifyitems(items):
     for item in items:
-        if "unit" in str(item.fspath):
-            item.add_marker(pytest.mark.unit)
-        elif "integration" in str(item.fspath):
-            item.add_marker(pytest.mark.integration)
-        
-        if "chronos_inference" in str(item.fspath):
-            item.add_marker(pytest.mark.chronos)
-        elif "timesfm_inference" in str(item.fspath):
-            item.add_marker(pytest.mark.timesfm)
-        elif "backtest" in str(item.fspath) or "e2e_paper" in str(item.fspath):
+        path = item.path
+        item.add_marker(pytest.mark.unit if path.parent.name == "unit" else pytest.mark.integration)
+        if path.stem in {"test_chronos_inference", "test_result_equivalence", "test_timesfm_inference"}:
             item.add_marker(pytest.mark.model_loading)
+            item.add_marker(pytest.mark.timesfm if "timesfm" in path.stem else pytest.mark.chronos)
