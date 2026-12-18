@@ -17,7 +17,7 @@ from app.forecasting.timesfm_model import TimesFMForecaster, create_timesfm_fore
 from app.forecasting.comparator import ForecastComparator, create_comparator
 from app.strategy.signal_engine import SignalEngine, create_signal_engine
 from app.risk.risk_engine import RiskEngine, TradeProposal, create_risk_engine
-from app.trading.paper_trader import PaperTrader, PaperPosition
+from app.trading.paper_trader import PaperTrader, PaperPosition, create_paper_trader
 from app.backtesting.data_loader import HistoricalDataLoader, create_data_loader
 from app.backtesting.metrics import calculate_metrics, BacktestConfig
 from app.backtesting.result import (
@@ -111,11 +111,9 @@ class UnifiedBacktestEngine:
         # Load models ONCE
         logger.info("Loading Chronos-2 model...")
         self.chronos = create_chronos_forecaster()
-        self.chronos.load_model()
         
         logger.info("Loading TimesFM model...")
         self.timesfm = create_timesfm_forecaster()
-        self.timesfm.load_model()
         
         # Shared components
         self.comparator = create_comparator()
@@ -126,7 +124,7 @@ class UnifiedBacktestEngine:
         # Create 4 independent experiment states
         self.experiment_states: Dict[str, ExperimentState] = {}
         for name, config in self.EXPERIMENT_CONFIG.items():
-            risk_engine = create_risk_engine()
+            risk_engine = create_risk_engine(self.settings)
             signal_engine = create_signal_engine()
             paper_trader = create_paper_trader(risk_engine)
             

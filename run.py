@@ -56,7 +56,7 @@ class TradingSystem:
         logger.info("=" * 60)
         logger.info("AI TRADING RESEARCH SYSTEM - INITIALIZING")
         logger.info("=" * 60)
-        logger.info(f"Mode: {'PAPER TRADING' if self.settings.PAPER_TRADING else 'LIVE'}")
+        logger.info("Mode: PAPER TRADING")
         logger.info(f"Symbol: {self.settings.SYMBOL} ({self.settings.MARKET})")
         logger.info(f"Timeframe: {self.settings.TIMEFRAME}")
         logger.info(f"Capital: ₹{self.settings.INITIAL_CAPITAL:.2f}")

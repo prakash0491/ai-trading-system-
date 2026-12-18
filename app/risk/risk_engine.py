@@ -5,7 +5,7 @@ from typing import Optional, Literal
 from dataclasses import dataclass
 from pydantic import BaseModel, Field, field_validator
 
-from app.config import get_settings
+from app.config import Settings, get_settings
 
 logger = logging.getLogger(__name__)
 

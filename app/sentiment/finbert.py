@@ -1,9 +1,7 @@
+from __future__ import annotations
 """FinBERT sentiment analysis adapter"""
 import logging
 from typing import Optional, Literal
-from transformers import AutoTokenizer, AutoModelForSequenceClassification
-import torch
-import torch.nn.functional as F
 
 from app.config import get_settings
 
@@ -30,6 +28,9 @@ class FinBERTAnalyzer:
             return False
         
         try:
+            from transformers import AutoTokenizer, AutoModelForSequenceClassification
+            import torch
+            import torch.nn.functional as F
             logger.info(f"Loading FinBERT model: {self.settings.FINBERT_MODEL} on {self.settings.FINBERT_DEVICE}")
             
             self.tokenizer = AutoTokenizer.from_pretrained(self.settings.FINBERT_MODEL)
@@ -61,6 +62,8 @@ class FinBERTAnalyzer:
             return self._empty_result("Empty text")
         
         try:
+            import torch
+            import torch.nn.functional as F
             inputs = self.tokenizer(
                 text,
                 return_tensors="pt",

@@ -112,6 +112,6 @@ class CandleFetcher:
         return candles
 
 
-def create_candle_fetcher() -> CandleFetcher:
+def create_candle_fetcher(broker=None) -> CandleFetcher:
     """Factory function to create CandleFetcher"""
-    return CandleFetcher()
+    return CandleFetcher(broker)

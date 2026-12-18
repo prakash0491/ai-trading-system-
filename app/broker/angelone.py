@@ -3,8 +3,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Optional
 import pandas as pd
-from SmartApi import SmartConnect
-import pyotp
+
 
 from app.config import get_settings
 from app.broker.interface import BrokerInterface, CandleData
@@ -31,6 +30,8 @@ class AngelOneAdapter(BrokerInterface):
     def authenticate(self) -> bool:
         """Authenticate with Angel One SmartAPI"""
         try:
+            from SmartApi import SmartConnect
+            import pyotp
             # Use longer timeout for API calls
             self.client = SmartConnect(
                 api_key=self.settings.ANGEL_API_KEY,

@@ -62,7 +62,7 @@ class PaperTrader:
     """Paper trading execution engine with CSV logging"""
     
     def __init__(self, risk_engine: Optional[RiskEngine] = None):
-        self.settings = get_settings()
+        self.settings = risk_engine.settings if risk_engine else get_settings()
         self.risk_engine = risk_engine or create_risk_engine()
         self.positions: dict[str, PaperPosition] = {}
         self.trade_counter = 0
@@ -274,6 +274,6 @@ class PaperTrader:
         return base_capital + realized_pnl + unrealized_pnl
 
 
-def create_paper_trader() -> PaperTrader:
+def create_paper_trader(risk_engine=None) -> PaperTrader:
     """Factory function to create PaperTrader"""
-    return PaperTrader()
+    return PaperTrader(risk_engine)

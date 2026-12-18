@@ -51,7 +51,7 @@ class BacktestEngine:
         self.indicators = create_indicators()
         self.validator = create_validator()
         self.signal_engine = create_signal_engine()
-        self.risk_engine = create_risk_engine()
+        self.risk_engine = create_risk_engine(self.settings)
         
         # Transaction cost config
         self.brokerage = self.settings.BROKERAGE if hasattr(self.settings, 'BROKERAGE') else 0.0

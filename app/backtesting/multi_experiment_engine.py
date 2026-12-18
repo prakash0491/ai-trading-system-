@@ -276,7 +276,7 @@ class MultiExperimentBacktestEngine:
                 )
 
                 # Risk check - use per-experiment risk engine
-                risk_engine = create_risk_engine()
+                risk_engine = create_risk_engine(self.settings)
                 risk_engine.daily_pnl = exp.daily_pnl
                 risk_engine.trades_today = exp.trades_today
                 risk_engine.open_positions = exp.open_positions

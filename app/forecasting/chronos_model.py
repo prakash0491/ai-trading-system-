@@ -1,9 +1,8 @@
+from __future__ import annotations
 """Optimized Chronos-2 forecasting adapter with batch inference support"""
 import logging
 from typing import Optional, List, Dict, Tuple
 import numpy as np
-import torch
-from chronos import Chronos2Pipeline
 
 from app.config import get_settings
 
@@ -26,6 +25,8 @@ class ChronosForecaster:
             return True
         
         try:
+            import torch
+            from chronos import Chronos2Pipeline
             logger.info(f"Loading Chronos-2 model: {self.settings.CHRONOS_MODEL} on {self.settings.CHRONOS_DEVICE}")
             
             self.pipeline = Chronos2Pipeline.from_pretrained(
@@ -123,6 +124,7 @@ class ChronosForecaster:
     ) -> List[Optional[dict]]:
         """Process a batch of uncached contexts"""
         try:
+            import torch
             # Prepare tensors for batch inference
             context_tensors = []
             last_prices = []
@@ -183,6 +185,7 @@ class ChronosForecaster:
             if cache_key in self._cache:
                 return self._cache[cache_key]
             
+            import torch
             # Single inference
             context_tensor = torch.tensor(context, dtype=torch.float32).unsqueeze(0).unsqueeze(0)
             forecast = self.pipeline.predict(

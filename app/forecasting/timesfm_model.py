@@ -1,8 +1,8 @@
+from __future__ import annotations
 """TimesFM 2.5 forecasting adapter"""
 import logging
 from typing import Optional
 import numpy as np
-from timesfm import TimesFM_2p5_200M_torch, ForecastConfig
 
 from app.config import get_settings
 
@@ -23,6 +23,7 @@ class TimesFMForecaster:
             return True
         
         try:
+            from timesfm import TimesFM_2p5_200M_torch, ForecastConfig
             logger.info(f"Loading TimesFM model on {self.settings.TIMESFM_DEVICE}")
             
             # TimesFM checkpoint (must match TimesFM_2p5_200M_torch class)

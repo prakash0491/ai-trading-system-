@@ -1,6 +1,6 @@
 """Application configuration using Pydantic Settings"""
 from pathlib import Path
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import Literal
 
@@ -8,7 +8,14 @@ from typing import Literal
 class Settings(BaseSettings):
     # Environment
     ENVIRONMENT: Literal["development", "production"] = "development"
-    PAPER_TRADING: bool = True
+    PAPER_TRADING: bool = Field(default=True, frozen=True)
+
+    @field_validator("PAPER_TRADING")
+    @classmethod
+    def paper_only(cls, value):
+        if not value:
+            raise ValueError("Only paper trading is supported")
+        return value
     
     # Market Configuration
     MARKET: str = "NSE"
