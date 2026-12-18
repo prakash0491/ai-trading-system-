@@ -86,9 +86,14 @@ class TestChronosForecasterValidity:
         assert len(batch_results) == len(sequential_results) == 5
         
         # Both should produce valid forecasts (direction may differ due to batch effects)
+        reverse = create_chronos_forecaster().forecast_batch(contexts[::-1])
+        for a, b in zip(batch_results, reversed(reverse)):
+            np.testing.assert_allclose(a["quantiles"]["q50"], b["quantiles"]["q50"], rtol=1e-5)
         for seq, bat in zip(sequential_results, batch_results):
             assert seq is not None and bat is not None
-            assert seq["direction"] in ["UP", "DOWN"]
+            for key in ("q10", "q50", "q90"):
+                np.testing.assert_allclose(seq["quantiles"][key], bat["quantiles"][key], rtol=1e-5, atol=1e-4)
+            assert seq["direction"] == bat["direction"]
             assert bat["direction"] in ["UP", "DOWN"]
             assert 0 <= seq["confidence_score"] <= 1
             assert 0 <= bat["confidence_score"] <= 1

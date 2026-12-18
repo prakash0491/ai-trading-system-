@@ -84,24 +84,13 @@ class ForecastComparator:
             chronos_conf = chronos_forecast.get("confidence_score", 0)
             timesfm_conf = timesfm_forecast.get("confidence_score", 0)
             
-            # Weight by direction agreement
+            result["combined_confidence"] = min(chronos_conf, timesfm_conf)
             if result["direction_agreement"]:
-                result["combined_confidence"] = (chronos_conf + timesfm_conf) / 2
-                # Boost confidence when models agree
-                result["system_confidence_score"] = min(1.0, result["combined_confidence"] * 1.2)
-            else:
-                result["combined_confidence"] = (chronos_conf + timesfm_conf) / 2
-                # Reduce confidence when models disagree
-                result["system_confidence_score"] = result["combined_confidence"] * 0.5
-        
-        elif chronos_forecast:
-            result["system_confidence_score"] = chronos_forecast.get("confidence_score", 0) * 0.8
-        
-        elif timesfm_forecast:
-            result["system_confidence_score"] = timesfm_forecast.get("confidence_score", 0) * 0.8
-        
+                result["system_confidence_score"] = result["combined_confidence"]
+        elif chronos_forecast or timesfm_forecast:
+            result["system_confidence_score"] = (chronos_forecast or timesfm_forecast).get("confidence_score", 0)
         return result
-    
+
     def get_trade_bias(self, comparison: dict) -> str:
         """
         Determine trade bias from forecast comparison

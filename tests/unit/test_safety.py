@@ -74,7 +74,7 @@ class TestModelFailureSafety:
         # With only one model, confidence is reduced (0.8 * 0.8 = 0.64)
         # But if min_confidence is 0.3, this might still trade
         # The key is: no crash, graceful handling
-        assert signal.signal in ["LONG", "SHORT", "NO_TRADE"]
+        assert signal.signal == "NO_TRADE"
     
     def test_timesfm_failure_no_trade(self):
         """TimesFM failure should result in NO_TRADE"""
@@ -99,7 +99,7 @@ class TestModelFailureSafety:
         comparison = self.comparator.compare(chronos_fc, timesfm_fc)
         signal = self.signal_engine.generate_signal(chronos_fc, timesfm_fc, tech)
         
-        assert signal.signal in ["LONG", "SHORT", "NO_TRADE"]
+        assert signal.signal == "NO_TRADE"
     
     def test_both_models_fail_no_trade(self):
         """Both models failing should result in NO_TRADE"""
@@ -153,7 +153,7 @@ class TestModelFailureSafety:
         comparison = self.comparator.compare(chronos_fc, timesfm_fc)
         signal = self.signal_engine.generate_signal(chronos_fc, timesfm_fc, tech)
         
-        assert signal.signal in ["LONG", "SHORT", "NO_TRADE"]
+        assert signal.signal == "NO_TRADE"
     
     def _make_df(self):
         import pandas as pd

@@ -21,6 +21,8 @@ class BacktestEngine:
     STRATEGY_MODES = ("CHRONOS_ONLY", "TIMESFM_ONLY", "CHRONOS_TIMESFM",
                       "CHRONOS_TIMESFM_TECHNICAL")
 
+    ALL_MODES = STRATEGY_MODES + ("CASH", "TECHNICAL")
+
     def __init__(self, settings=None):
         self.settings = settings or get_settings()
         self.chronos = ChronosForecaster()
@@ -37,7 +39,7 @@ class BacktestEngine:
         self.fees = replace(self.fees, **costs)
 
     def set_strategy_mode(self, mode):
-        if mode not in self.STRATEGY_MODES:
+        if mode not in self.ALL_MODES:
             raise ValueError(f"Unsupported mode {mode}")
         self.strategy_mode = mode
 
@@ -102,7 +104,7 @@ class BacktestEngine:
                         forecasts[key] = model.forecast(prices[max(0, i+1-size):i+1].copy())
                 chronos = forecasts.get("CHRONOS") if "CHRONOS" in mode else None
                 timesfm = forecasts.get("TIMESFM") if "TIMESFM" in mode else None
-                signal = self.signal_engine.generate_signal(chronos, timesfm, latest)
+                signal = self.signal_engine.generate_signal(chronos, timesfm, latest, mode=mode)
                 book.queue(signal)
         return {name: self._result(book, modes[name]) for name, book in books.items()}
 

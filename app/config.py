@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     
 # Model Configuration
     CHRONOS_MODEL: str = "amazon/chronos-2"
+    CHRONOS_REVISION: str = "915ec4364a8c2ad819c5cbfaf17fb092943969b0"
+    TIMESFM_REVISION: str = "1d952420fba87f3c6dee4f240de0f1a0fbc790e3"
     CHRONOS_DEVICE: str = "cpu"
     CHRONOS_CONTEXT_LENGTH: int = 512
     CHRONOS_PREDICTION_LENGTH: int = 12  # 12 * 5min = 60min ahead

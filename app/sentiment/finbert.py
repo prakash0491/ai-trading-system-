@@ -16,7 +16,7 @@ class FinBERTAnalyzer:
         self.tokenizer = None
         self.model = None
         self._loaded = False
-        self.labels = ["negative", "neutral", "positive"]
+        self.labels = []
     
     def load_model(self) -> bool:
         """Load FinBERT model"""
@@ -38,6 +38,9 @@ class FinBERTAnalyzer:
                 self.settings.FINBERT_MODEL
             ).to(self.settings.FINBERT_DEVICE)
             
+            self.labels = [self.model.config.id2label[i].lower() for i in range(3)]
+            if set(self.labels) != {"positive", "negative", "neutral"}:
+                raise ValueError("Unknown sentiment labels")
             self.model.eval()
             self._loaded = True
             logger.info("FinBERT model loaded successfully")
@@ -77,31 +80,31 @@ class FinBERTAnalyzer:
                 probs = F.softmax(outputs.logits, dim=-1)
                 probs = probs.cpu().numpy()[0]
             
-            # Get predicted label
-            pred_idx = probs.argmax()
-            sentiment = self.labels[pred_idx]
-            confidence = float(probs[pred_idx])
-            
-            # Map to numerical score: -1 (negative) to +1 (positive)
-            score_map = {"negative": -1.0, "neutral": 0.0, "positive": 1.0}
-            sentiment_score = score_map[sentiment]
-            
-            return {
-                "sentiment": sentiment,
-                "sentiment_score": sentiment_score,
-                "confidence": confidence,
-                "probabilities": {
-                    "negative": float(probs[0]),
-                    "neutral": float(probs[1]),
-                    "positive": float(probs[2])
-                },
-                "model": "finbert"
-            }
-            
+            return self._decode(probs)
+
         except Exception as e:
             logger.error(f"FinBERT analysis failed: {e}")
             return None
     
+    def _decode(self, probs):
+        # Get predicted label
+        pred_idx = probs.argmax()
+        sentiment = self.labels[pred_idx]
+        confidence = float(probs[pred_idx])
+        
+        # Map to numerical score: -1 (negative) to +1 (positive)
+        score_map = {"negative": -1.0, "neutral": 0.0, "positive": 1.0}
+        sentiment_score = score_map[sentiment]
+        
+        return {
+            "sentiment": sentiment,
+            "sentiment_score": sentiment_score,
+            "confidence": confidence,
+            "probabilities": dict(zip(self.labels, map(float, probs), strict=True)),
+            "model": "finbert"
+        }
+        
+
     def analyze_batch(self, texts: list[str]) -> list[Optional[dict]]:
         """Analyze multiple texts"""
         return [self.analyze(text) for text in texts]

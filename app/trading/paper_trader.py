@@ -54,7 +54,9 @@ class PaperTrader:
         stop, target = money(entry - 1.5*atr), money(entry + 3*atr)
         risk = self.risk_engine
         budget = min(self.settings.MAX_RISK_PER_TRADE, self.settings.DAILY_LOSS_LIMIT + risk.daily_pnl)
-        qty = self.fees.quantity(entry, stop, target, risk.capital * .9, budget, 100)
+        forecasts = [f["median_final"] for f in (signal.chronos_forecast, signal.timesfm_forecast) if f]
+        economic_exit = min([target, *forecasts])
+        qty = self.fees.quantity(entry, stop, economic_exit, risk.capital * .9, budget, 100)
         if not qty:
             return self.log(when, "SKIP", "cost, cash or risk")
         check = risk.validate_proposal(TradeProposal(

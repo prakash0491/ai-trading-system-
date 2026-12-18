@@ -37,133 +37,52 @@ class SignalEngine:
         self.rsi_oversold = 30
         self.min_forecast_agreement = 0.5  # Minimum forecast difference %
     
-    def generate_signal(
-        self,
-        chronos_forecast: Optional[dict],
-        timesfm_forecast: Optional[dict],
-        technical_indicators: dict,
-        news_text: Optional[str] = None
-    ) -> SignalResult:
-        """
-        Generate trading signal from all inputs
-        
-        Returns:
-            SignalResult with signal and reasoning
-        """
-        # Compare forecasts
-        comparison = self.comparator.compare(chronos_forecast, timesfm_forecast)
-        
-        # Get FinBERT sentiment if available
-        finbert_result = None
-        if self.finbert and news_text:
-            finbert_result = self.finbert.analyze(news_text)
-        
-        # Determine signal
-        signal, reason = self._determine_signal(
-            comparison, technical_indicators, finbert_result
-        )
-        
-        return SignalResult(
-            signal=signal,
-            reason=reason,
-            system_confidence_score=comparison.get("system_confidence_score", 0.0),
-            forecast_comparison=comparison,
-            technical_indicators=technical_indicators,
-            finbert_result=finbert_result,
-            chronos_forecast=chronos_forecast,
-            timesfm_forecast=timesfm_forecast
-        )
-    
-    def _determine_signal(
-        self,
-        comparison: dict,
-        technicals: dict,
-        finbert: Optional[dict]
-    ) -> tuple[str, str]:
-        """Determine final signal from all inputs"""
-        
-        # Check if we have any forecast
-        has_chronos = comparison["chronos_available"]
-        has_timesfm = comparison["timesfm_available"]
-        both_available = comparison["both_available"]
-        
-        if not has_chronos and not has_timesfm:
-            return "NO_TRADE", "No forecast models available"
-        
-        # Check minimum confidence
-        confidence = comparison.get("system_confidence_score", 0)
-        if confidence < self.min_confidence:
-            return "NO_TRADE", f"Low system confidence: {confidence:.2f} < {self.min_confidence}"
-        
-        # Get forecast bias - support single model
-        if both_available:
-            forecast_bias = self.comparator.get_trade_bias(comparison)
-        elif has_chronos:
-            # Single model: Chronos only
-            direction = comparison.get("chronos_direction")
-            if direction == "UP":
-                forecast_bias = "LONG"
-            elif direction == "DOWN":
-                forecast_bias = "SHORT"
-            else:
-                forecast_bias = "NEUTRAL"
-        elif has_timesfm:
-            # Single model: TimesFM only
-            direction = comparison.get("timesfm_direction")
-            if direction == "UP":
-                forecast_bias = "LONG"
-            elif direction == "DOWN":
-                forecast_bias = "SHORT"
-            else:
-                forecast_bias = "NEUTRAL"
-        else:
-            forecast_bias = "NEUTRAL"
-        
-        # Technical confirmation
-        tech_bias = self._get_technical_bias(technicals)
-        
-        # FinBERT confirmation (if available)
-        sentiment_bias = "NEUTRAL"
-        if finbert and finbert.get("confidence", 0) > 0.5:
-            score = finbert.get("sentiment_score", 0)
-            if score > 0.3:
-                sentiment_bias = "LONG"
-            elif score < -0.3:
-                sentiment_bias = "SHORT"
-        
-        # Combine signals
-        reasons = []
-        
-        # Primary: forecast agreement
-        if forecast_bias != "NEUTRAL":
-            reasons.append(f"Forecast bias: {forecast_bias}")
-        
-        # Secondary: technical confirmation
-        if tech_bias != "NEUTRAL":
-            reasons.append(f"Technical bias: {tech_bias}")
-        
-        # Tertiary: sentiment
-        if sentiment_bias != "NEUTRAL":
-            reasons.append(f"Sentiment bias: {sentiment_bias}")
-        
-        # Decision logic
-        if forecast_bias == "LONG" and tech_bias in ["LONG", "NEUTRAL"]:
-            if sentiment_bias != "SHORT":  # Don't fight strong negative sentiment
-                return "LONG", "; ".join(reasons)
-        
-        if forecast_bias == "SHORT" and tech_bias in ["SHORT", "NEUTRAL"]:
-            if sentiment_bias != "LONG":  # Don't fight strong positive sentiment
-                return "SHORT", "; ".join(reasons)
-        
-        # If forecast is NEUTRAL or conflicting, check technical + sentiment
-        if forecast_bias == "NEUTRAL":
-            if tech_bias == "LONG" and sentiment_bias in ["LONG", "NEUTRAL"]:
-                return "LONG", "; ".join(reasons) + " (technical + sentiment)"
-            if tech_bias == "SHORT" and sentiment_bias in ["SHORT", "NEUTRAL"]:
-                return "SHORT", "; ".join(reasons) + " (technical + sentiment)"
-        
-        return "NO_TRADE", f"No clear signal. Forecast: {forecast_bias}, Technical: {tech_bias}, Sentiment: {sentiment_bias}. Confidence: {confidence:.2f}"
-    
+    def generate_signal(self, chronos_forecast, timesfm_forecast, technical_indicators,
+                        news_text=None, *, mode="CHRONOS_TIMESFM"):
+        """Explicit ablation modes. Absence, disagreement or malformed input is a veto."""
+        import numpy as np
+        a = chronos_forecast if "CHRONOS" in mode else None
+        b = timesfm_forecast if "TIMESFM" in mode else None
+        tech = technical_indicators
+        comparison = self.comparator.compare(None, None)
+
+        def output(reason, trade=False):
+            return SignalResult("LONG" if trade else "NO_TRADE", reason,
+                                comparison["system_confidence_score"], comparison, tech, None, a, b)
+
+        if mode == "CASH":
+            return output("cash control")
+        if mode == "TECHNICAL":
+            return output("EMA control", tech.get("ema_crossover") == 1)
+        if mode not in ("CHRONOS_ONLY", "TIMESFM_ONLY", "CHRONOS_TIMESFM",
+                        "CHRONOS_TIMESFM_TECHNICAL"):
+            return output("unknown strategy")
+        if not a and not b:
+            return output("No forecast models available")
+        if ("CHRONOS" in mode and not a) or ("TIMESFM" in mode and not b):
+            return output("missing required model")
+        required = [v for v in (a, b) if v is not None]
+        try:
+            for fc in required:
+                q = np.asarray([fc["quantiles"][key] for key in ("q10","q50","q90")], dtype=float)
+                if (q.shape != (3, self.settings.FORECAST_HORIZON)
+                        or not np.isfinite(q).all() or q.min() <= 0
+                        or np.any(np.diff(q, axis=0) < 0) or q[2,-1] <= q[0,-1]
+                        or fc["median_final"] != q[1,-1]
+                        or fc["last_price"] != tech["close"] or not np.isfinite(tech["close"])
+                        or tech["close"] <= 0 or not 0 <= fc["confidence_score"] <= 1):
+                    return output("invalid or stale forecast")
+            comparison = self.comparator.compare(a, b)
+        except (KeyError, IndexError, TypeError, ValueError):
+            return output("invalid forecast")
+        if any(fc["direction"] != "UP" or fc["median_final"] <= tech["close"] for fc in required):
+            return output("no unanimous upside")
+        if comparison["system_confidence_score"] < self.min_confidence:
+            return output("low signal strength")
+        if mode.endswith("_TECHNICAL") and self._get_technical_bias(tech) == "SHORT":
+            return output("technical veto")
+        return output("eligible forecast", True)
+
     def _get_technical_bias(self, technicals: dict) -> str:
         """Determine bias from technical indicators"""
         if not technicals:

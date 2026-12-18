@@ -9,7 +9,7 @@ from app.backtesting.engine import BacktestEngine
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("csv", type=Path, help="Completed start-labelled bars")
-    parser.add_argument("--mode", choices=BacktestEngine.STRATEGY_MODES, default="CHRONOS_TIMESFM")
+    parser.add_argument("--mode", choices=BacktestEngine.ALL_MODES, default="CHRONOS_TIMESFM")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args(argv)
     engine = BacktestEngine()

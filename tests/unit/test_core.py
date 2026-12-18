@@ -301,7 +301,7 @@ class TestForecastComparator:
         result = self.comparator.compare(chronos, None)
         assert result["chronos_available"]
         assert not result["timesfm_available"]
-        assert abs(result["system_confidence_score"] - 0.56) < 0.01  # 0.7 * 0.8
+        assert result["system_confidence_score"] == 0.7
     
     def test_timesfm_only(self):
         timesfm = {
@@ -313,7 +313,7 @@ class TestForecastComparator:
         }
         result = self.comparator.compare(None, timesfm)
         assert result["timesfm_available"]
-        assert result["system_confidence_score"] == 0.48  # 0.6 * 0.8
+        assert result["system_confidence_score"] == 0.6
     
     def test_both_agree_up(self):
         chronos = {"direction": "UP", "confidence_score": 0.7, "median_final": 1010, "last_price": 1000, "price_change_pct": 1.0}
@@ -322,7 +322,7 @@ class TestForecastComparator:
         assert result["both_available"]
         assert result["direction_agreement"]
         assert result["forecast_agreement"] == "FULL"
-        assert result["system_confidence_score"] > 0.65  # Boosted for agreement
+        assert result["system_confidence_score"] == 0.6  # no agreement bonus
     
     def test_both_disagree(self):
         chronos = {"direction": "UP", "confidence_score": 0.7, "median_final": 1010, "last_price": 1000, "price_change_pct": 1.0}
