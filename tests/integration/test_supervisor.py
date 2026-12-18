@@ -13,7 +13,7 @@ from app.trading.journal import Journal
 T = pd.Timestamp("2024-01-15 10:00", tz="Asia/Kolkata")
 STEP = pd.Timedelta(minutes=5)
 BAR = SimpleNamespace(open=100., high=101., low=99., close=100., volume=10000)
-SIGNAL = SignalResult("LONG", "fixture", .9, {}, {"atr": 1}, None, None, None)
+SIGNAL = SignalResult("LONG", "fixture", .9, {}, {"atr": 1, "volume": 10000}, None, None, None)
 
 
 def journal(path, **kw):

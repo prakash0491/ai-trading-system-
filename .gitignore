@@ -47,3 +47,9 @@ htmlcov/
 dist/
 build/
 *.egg-info/
+# Local paper sessions and pinned model snapshots
+.paper-models/
+*.db
+*.db-*
+*.sqlite*
+paper-output/

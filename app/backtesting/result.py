@@ -128,6 +128,7 @@ class BacktestConfig:
     timesfm_model: str
     finbert_enabled: bool
     fee_assumptions: dict = field(default_factory=dict)
+    assumptions: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -143,6 +144,7 @@ class BacktestResult:
     pending: bool = False
     exposure: dict = field(default_factory=dict)
     risk: dict = field(default_factory=dict)
+    forecasts: list = field(default_factory=list)
     
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -155,6 +157,7 @@ class BacktestResult:
             "pending": self.pending,
             "exposure": self.exposure,
             "risk": self.risk,
+            "forecasts": self.forecasts,
             "generated_at": self.generated_at
         }
     

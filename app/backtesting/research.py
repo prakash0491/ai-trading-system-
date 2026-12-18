@@ -41,6 +41,23 @@ def daily(result):
     return by_day
 
 
+def forecast_quality(records, closes, minutes):
+    """Score forecast timestamps only after the replay. Never feed outcomes to models."""
+    groups = defaultdict(list)
+    for r in records:
+        cutoff = pd.Timestamp(r["cutoff"])
+        end = cutoff + pd.Timedelta(minutes=minutes*(r["horizon"]-1))
+        if end not in closes.index or end.date() != cutoff.date():
+            continue
+        actual = float(closes.loc[end])
+        groups[r["model"]].append((abs(actual-r["q50"]), abs(actual-r["last"]),
+            r["q10"] <= actual <= r["q90"],
+            np.sign(actual-r["last"]) == np.sign(r["q50"]-r["last"])))
+    return {key: dict(n=len(rows), **dict(zip(
+        ("mae","last_price_mae","interval_coverage","direction_accuracy"),
+        np.mean(rows, axis=0).tolist()))) for key,rows in groups.items()}
+
+
 def diagnostics(result, reference):
     days = daily(result)
     if days.keys() != reference.keys():
@@ -114,6 +131,9 @@ def report(engine, frame, calendar, history, window, holdout, candidate=None):
                 if list(reference) != days[begin:stop]:
                     raise ValueError("Unexpected evaluation coverage")
                 fold[case] = {name: diagnostics(r, reference) for name,r in results.items()}
+                for name, r in results.items():
+                    fold[case][name]["forecast_quality"] = forecast_quality(
+                        r.forecasts, subset.close, minutes)
             for mode, base in fold["base"].items():
                 stress = fold["stress"][mode]
                 if any(x["alerts"] or x["unresolved"] or x["locked"] for x in (base,stress)):

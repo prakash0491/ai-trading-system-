@@ -21,6 +21,7 @@ class SignalResult:
     finbert_result: Optional[dict]
     chronos_forecast: Optional[dict]
     timesfm_forecast: Optional[dict]
+    invalid: bool = False
 
 
 class SignalEngine:
@@ -46,9 +47,9 @@ class SignalEngine:
         tech = technical_indicators
         comparison = self.comparator.compare(None, None)
 
-        def output(reason, trade=False):
+        def output(reason, trade=False, invalid=False):
             return SignalResult("LONG" if trade else "NO_TRADE", reason,
-                                comparison["system_confidence_score"], comparison, tech, None, a, b)
+                                comparison["system_confidence_score"], comparison, tech, None, None if invalid else a, None if invalid else b, invalid)
 
         if mode == "CASH":
             return output("cash control")
@@ -57,13 +58,15 @@ class SignalEngine:
         if mode not in ("CHRONOS_ONLY", "TIMESFM_ONLY", "CHRONOS_TIMESFM",
                         "CHRONOS_TIMESFM_TECHNICAL"):
             return output("unknown strategy")
-        if not a and not b:
+        if a is None and b is None:
             return output("No forecast models available")
-        if ("CHRONOS" in mode and not a) or ("TIMESFM" in mode and not b):
-            return output("missing required model")
+        if ("CHRONOS" in mode and a is None) or ("TIMESFM" in mode and b is None):
+            return output("missing required model", invalid=True)
         required = [v for v in (a, b) if v is not None]
         try:
             for fc in required:
+                if not isinstance(fc, dict) or fc.get("prediction_length") != self.settings.FORECAST_HORIZON:
+                    return output("invalid horizon", invalid=True)
                 q = np.asarray([fc["quantiles"][key] for key in ("q10","q50","q90")], dtype=float)
                 if (q.shape != (3, self.settings.FORECAST_HORIZON)
                         or not np.isfinite(q).all() or q.min() <= 0
@@ -71,10 +74,10 @@ class SignalEngine:
                         or fc["median_final"] != q[1,-1]
                         or fc["last_price"] != tech["close"] or not np.isfinite(tech["close"])
                         or tech["close"] <= 0 or not 0 <= fc["confidence_score"] <= 1):
-                    return output("invalid or stale forecast")
+                    return output("invalid or stale forecast", invalid=True)
             comparison = self.comparator.compare(a, b)
         except (KeyError, IndexError, TypeError, ValueError):
-            return output("invalid forecast")
+            return output("invalid forecast", invalid=True)
         if any(fc["direction"] != "UP" or fc["median_final"] <= tech["close"] for fc in required):
             return output("no unanimous upside")
         if comparison["system_confidence_score"] < self.min_confidence:

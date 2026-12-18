@@ -90,7 +90,8 @@ class Journal:
     def signal(self, signal):
         data = asdict(signal)
         # Retain only the execution input. Derived features can be NaN during warm-up.
-        data["technical_indicators"] = {"atr": signal.technical_indicators.get("atr")}
+        data["technical_indicators"] = {key: signal.technical_indicators[key]
+                                        for key in ("atr", "volume") if key in signal.technical_indicators}
         self._commit(dict(signal=data))
 
     def halt(self, when):

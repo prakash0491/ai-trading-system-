@@ -124,6 +124,10 @@ class RiskEngine:
         """
         self._reset_daily_counters()
         
+        if proposal.side != "LONG":
+            return RiskCheckResult(approved=False, reason="Long-only paper strategy")
+        if self.locked or self.week_halt or self.day_halt:
+            return RiskCheckResult(approved=False, reason="Paper risk halt")
         # Calculate risk per share
         risk_per_share = abs(proposal.entry_price - proposal.stop_loss)
         if risk_per_share <= 0:
@@ -215,7 +219,7 @@ class RiskEngine:
         try:
             exit_hour, exit_min = map(int, self.settings.FORCE_EXIT_TIME.split(":"))
             exit_time = time(exit_hour, exit_min)
-            now = (self.event_time or datetime.now()).time()
+            now = (self.event_time or datetime.now(IST)).time()
             
             # Convert to minutes for comparison
             exit_minutes = exit_hour * 60 + exit_min
@@ -263,7 +267,7 @@ class RiskEngine:
         try:
             exit_hour, exit_min = map(int, self.settings.FORCE_EXIT_TIME.split(":"))
             if check_time is None:
-                check_time = datetime.now()
+                check_time = self.event_time or datetime.now(IST)
             now = check_time.time()
             exit_time = time(exit_hour, exit_min)
             return now >= exit_time

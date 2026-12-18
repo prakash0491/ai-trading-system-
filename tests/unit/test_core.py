@@ -194,7 +194,7 @@ class TestRiskEngine:
         assert result.approved
         assert result.adjusted_quantity > 0
     
-    def test_valid_short_proposal(self):
+    def test_short_rejected_even_with_valid_stop(self):
         proposal = TradeProposal(
             symbol="RELIANCE",
             side="SHORT",
@@ -205,7 +205,8 @@ class TestRiskEngine:
             confidence=0.8
         )
         result = self.risk_engine.validate_proposal(proposal)
-        assert result.approved
+        assert not result.approved
+        assert "Long-only" in result.reason
     
     def test_stop_loss_wrong_side_long(self):
         with pytest.raises(Exception):  # Pydantic V2 raises ValidationError

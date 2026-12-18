@@ -17,7 +17,7 @@ def bar(o=100, h=100, l=100, c=100, v=10000):
 
 
 def signal(side="LONG"):
-    return SignalResult(side, "fixture", .9, {}, {"atr": 1}, None, None, None)
+    return SignalResult(side, "fixture", .9, {}, {"atr": 1, "volume": 10000}, None, None, None)
 
 
 def book(**kwargs):
@@ -105,3 +105,10 @@ def test_end_and_cash():
     assert b.trades[0].exit_reason == "END_OF_DATA"
     assert b.equity_curve[-1]["equity"] == b.risk_engine.capital < 100000
     assert Fees.zero().charge(100, 1, "SELL") == 0
+
+
+def test_volume_limit_uses_only_completed_history():
+    trader = book()
+    trader.pending[1].technical_indicators["volume"] = 500
+    trader.on_bar(T+STEP, bar(v=99999))
+    assert trader.position.quantity == 5

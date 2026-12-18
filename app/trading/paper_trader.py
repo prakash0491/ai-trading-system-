@@ -32,6 +32,7 @@ class PaperTrader:
                                            "FIFTEEN_MINUTE": 15}[self.settings.TIMEFRAME])
         self.position = self.pending = self.last_bar = None
         self.trades, self.equity_curve, self.decisions = [], [], []
+        self.forecasts = []
         self.peak = self.settings.INITIAL_CAPITAL
         self.delay_bars = 0
 
@@ -46,12 +47,22 @@ class PaperTrader:
     def queue(self, signal):
         """Called only after evaluating a finished bar. Never fill retroactively."""
         when = self.last_bar + self.interval
+        for key, output in (("chronos",signal.chronos_forecast), ("timesfm",signal.timesfm_forecast)):
+            if output and "quantiles" in output and all(k in output["quantiles"] for k in ("q10","q50","q90")):
+                self.forecasts.append(dict(model=key, cutoff=when.isoformat(),
+                    horizon=self.settings.FORECAST_HORIZON, last=output["last_price"],
+                    **{k:output["quantiles"][k][-1] for k in ("q10","q50","q90")}))
         if self.risk_engine.locked:
             self.log(when, "SKIP", "halted")
+            return
+        if signal.invalid:
+            self.log(when, "ALERT", "invalid signal data")
             return
         if signal.signal != "LONG" or self.position or self.pending:
             self.log(when, "SKIP", signal.reason if signal.signal != "LONG" else "busy")
             return
+        if self.risk_engine.budget() <= 2*self.fees.minimum:
+            return self.log(when, "SKIP", "risk limit or fee floor")
         self.pending = (when + self.delay_bars*self.interval, signal)
         self.log(when, "PENDING", signal.reason)
 
@@ -65,7 +76,12 @@ class PaperTrader:
         budget = risk.budget()
         forecasts = [f["median_final"] for f in (signal.chronos_forecast, signal.timesfm_forecast) if f]
         economic_exit = min([target, *forecasts])
-        qty = self.fees.quantity(entry, stop, economic_exit, risk.capital * .9, budget, 100)
+        # Only the previous completed volume is known at submission.
+        volume = signal.technical_indicators.get("volume", 0)
+        if not isfinite(volume) or volume <= 0:
+            return self.log(when, "SKIP", "unknown liquidity")
+        limit = min(100, int(volume*.01))
+        qty = self.fees.quantity(entry, stop, economic_exit, risk.capital * .9, budget, limit)
         if not qty:
             return self.log(when, "SKIP", "cost, cash or risk")
         check = risk.validate_proposal(TradeProposal(

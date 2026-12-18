@@ -162,7 +162,11 @@ class BacktestEngine:
             stt=fees.stt, exchange_charges=fees.exchange_charges, gst=fees.gst,
             stamp_duty=fees.stamp_duty, slippage_percent=fees.slippage_percent,
             chronos_model=s.CHRONOS_MODEL, timesfm_model=s.TIMESFM_MODEL,
-            finbert_enabled=False, fee_assumptions=asdict(fees))
+            finbert_enabled=False, fee_assumptions=asdict(fees),
+            assumptions=dict(chronos_revision=s.CHRONOS_REVISION, timesfm_revision=s.TIMESFM_REVISION,
+                forecast_bars=s.FORECAST_HORIZON, max_holding_bars=s.MAX_HOLDING_CANDLES,
+                extra_delay_bars=book.delay_bars, trade_fraction=.0025, daily_fraction=.005,
+                weekly_fraction=.01, peak_fraction=.03))
         metrics = calculate_metrics(book.trades, config, curve)
         metrics.rejected_signals = sum(d["action"] == "SKIP" for d in book.decisions)
         metrics.executed_signals = book.risk_engine.open_positions + len(book.trades)
@@ -170,6 +174,7 @@ class BacktestEngine:
             raise ArithmeticError("Paper ledger does not reconcile")
         result = create_backtest_result(config, book.trades, metrics, curve)
         result.decisions = book.decisions
+        result.forecasts = book.forecasts
         result.unresolved = book.position is not None
         result.pending = book.pending is not None
         result.risk = book.risk_engine.get_status()

@@ -6,6 +6,9 @@ import numpy as np
 def checkpoint(name, revision):
     if Path(name).is_dir():
         return str(Path(name).resolve())
+    local = Path(__file__).resolve().parents[2] / ".paper-models" / revision
+    if local.is_dir() and (local/"model.safetensors").is_file():
+        return str(local)
     from huggingface_hub import snapshot_download
     return snapshot_download(repo_id=name, revision=revision, local_files_only=True,
                              allow_patterns=["config.json", "model.safetensors"])

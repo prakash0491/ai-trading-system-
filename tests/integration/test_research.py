@@ -59,3 +59,15 @@ def test_forward_cost_stress_and_failure():
     for fold in result["folds"]:
         assert fold["base"]["CHRONOS_ONLY"]["status"] == "INVALID_OR_HALTED"
     assert obj.fees is original
+
+
+def test_horizon_uses_future_close_only_when_available():
+    from app.backtesting.research import forecast_quality
+    import pandas as pd
+    prices = pd.Series([99., 101., 109.], index=pd.date_range(
+        "2024-01-15 10:00", periods=3, freq="5min", tz="Asia/Kolkata"))
+    entry = dict(cutoff=prices.index[0].isoformat(), horizon=2, last=100.,
+                 q10=98., q50=101., q90=104., model="x")
+    assert not forecast_quality([entry], prices.iloc[:1], 5)
+    assert forecast_quality([entry], prices, 5)["x"] == dict(
+        n=1, mae=0., last_price_mae=1., interval_coverage=1., direction_accuracy=1.)

@@ -370,10 +370,11 @@ class TestMaxOpenPositions:
         assert not result.approved
         assert "Max open positions reached" in result.reason
     
-    def test_open_position_closed_allows_new(self):
+    @pytest.mark.parametrize("loss,allowed", [(-1.0, True), (-20.0, False)])
+    def test_open_position_closed_respects_halt(self, loss, allowed):
         """Closing position should allow new trade"""
         self.risk_engine.open_positions = 1
-        self.risk_engine.record_trade_close(-20.0)  # Close with loss
+        self.risk_engine.record_trade_close(loss)
         
         assert self.risk_engine.open_positions == 0
         
@@ -388,7 +389,7 @@ class TestMaxOpenPositions:
         )
         
         result = self.risk_engine.validate_proposal(proposal)
-        assert result.approved
+        assert result.approved == allowed
 
 
 class TestOversizedTradeProposal:

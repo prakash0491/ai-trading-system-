@@ -10,7 +10,7 @@ class Settings(BaseSettings):
     ENVIRONMENT: Literal["development", "paper"] = "development"
     PAPER_TRADING: bool = Field(default=True, frozen=True)
 
-    @field_validator("FINBERT_ENABLED", check_fields=False)
+    @field_validator("FINBERT_ENABLED")
     @classmethod
     def no_unverified_news(cls, enabled):
         if enabled:
