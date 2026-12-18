@@ -1,6 +1,7 @@
 """Backtest metrics calculation"""
 from typing import List, Optional
 import numpy as np
+from app.economics import money
 
 from app.backtesting.result import BacktestTrade, BacktestMetrics, BacktestConfig
 
@@ -11,8 +12,6 @@ def calculate_metrics(
     equity_curve: List[dict]
 ) -> BacktestMetrics:
     """Calculate all backtest metrics from trade list"""
-    if not trades:
-        return BacktestMetrics(initial_capital=config.initial_capital)
     
     metrics = BacktestMetrics()
     metrics.initial_capital = config.initial_capital
@@ -30,10 +29,11 @@ def calculate_metrics(
     metrics.win_rate = metrics.winning_trades / metrics.total_trades if metrics.total_trades > 0 else 0.0
     
     # P&L
-    metrics.gross_pnl = sum(pnl_values)
-    metrics.total_costs = sum(t.transaction_costs for t in trades)
-    metrics.net_pnl = metrics.gross_pnl - metrics.total_costs
-    metrics.final_capital = config.initial_capital + metrics.net_pnl
+    metrics.net_pnl = money(sum(pnl_values))
+    metrics.total_costs = money(sum(t.transaction_costs for t in trades))
+    metrics.gross_pnl = money(metrics.net_pnl + metrics.total_costs)
+    metrics.final_capital = money(config.initial_capital + metrics.net_pnl)
+    metrics.max_capital = metrics.min_capital = config.initial_capital
     
     # Average win/loss
     metrics.avg_win = np.mean(winning) if winning else 0.0
@@ -42,7 +42,7 @@ def calculate_metrics(
     # Profit factor
     gross_profit = sum(winning) if winning else 0.0
     gross_loss = abs(sum(losing)) if losing else 0.0
-    metrics.profit_factor = gross_profit / gross_loss if gross_loss > 0 else float('inf')
+    metrics.profit_factor = gross_profit / gross_loss if gross_loss > 0 else (float('inf') if winning else 0.0)
     
     # Max drawdown
     if equity_curve:
@@ -64,8 +64,8 @@ def calculate_metrics(
     # Capital tracking
     if equity_curve:
         equity_values = [e.get("equity", config.initial_capital) for e in equity_curve]
-        metrics.max_capital = max(equity_values)
-        metrics.min_capital = min(equity_values)
+        metrics.max_capital = max([config.initial_capital, *equity_values])
+        metrics.min_capital = min([config.initial_capital, *equity_values])
     
     return metrics
 
@@ -75,7 +75,7 @@ def _calculate_max_drawdown(equity_values: List[float], initial_capital: float) 
     if not equity_values:
         return 0.0, 0.0
     
-    peak = equity_values[0]
+    peak = initial_capital
     max_dd = 0.0
     max_dd_pct = 0.0
     

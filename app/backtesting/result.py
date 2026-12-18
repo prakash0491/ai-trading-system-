@@ -62,6 +62,9 @@ class BacktestTrade:
     system_confidence_score: float
     transaction_costs: float
     slippage: float
+    entry_fee: float = 0
+    exit_fee: float = 0
+    gross_pnl: float = 0
 
 
 @dataclass
@@ -124,6 +127,7 @@ class BacktestConfig:
     chronos_model: str
     timesfm_model: str
     finbert_enabled: bool
+    fee_assumptions: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -134,6 +138,8 @@ class BacktestResult:
     metrics: BacktestMetrics
     equity_curve: List[Dict[str, Any]]  # [{timestamp, equity, drawdown}]
     generated_at: str
+    decisions: list = field(default_factory=list)
+    unresolved: bool = False
     
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -141,6 +147,8 @@ class BacktestResult:
             "trades": [asdict(t) for t in self.trades],
             "metrics": asdict(self.metrics),
             "equity_curve": self.equity_curve,
+            "decisions": self.decisions,
+            "unresolved": self.unresolved,
             "generated_at": self.generated_at
         }
     

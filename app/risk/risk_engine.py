@@ -66,9 +66,20 @@ class RiskEngine:
         self.open_positions: int = 0
         self.last_reset_date: datetime = datetime.now().date()
     
+        self.event_time = None
+        self.capital = self.settings.INITIAL_CAPITAL
+
+    def advance(self, when):
+        if when.tzinfo is None or (self.event_time and when < self.event_time):
+            raise ValueError("Expected ordered, aware events")
+        if self.event_time is None:
+            self.last_reset_date = when.date()
+        self.event_time = when
+        self._reset_daily_counters()
+
     def _reset_daily_counters(self):
         """Reset daily counters if new day"""
-        today = datetime.now().date()
+        today = (self.event_time or datetime.now()).date()
         if today > self.last_reset_date:
             self.daily_pnl = 0.0
             self.trades_today = 0
@@ -139,7 +150,7 @@ class RiskEngine:
         
         # Check capital availability (simplified)
         required_capital = approved_qty * proposal.entry_price
-        available_capital = self.settings.INITIAL_CAPITAL + self.daily_pnl
+        available_capital = self.capital
         if required_capital > available_capital * 0.9:  # 90% margin
             # Adjust quantity
             max_affordable = int((available_capital * 0.9) / proposal.entry_price)
@@ -173,13 +184,13 @@ class RiskEngine:
         try:
             exit_hour, exit_min = map(int, self.settings.FORCE_EXIT_TIME.split(":"))
             exit_time = time(exit_hour, exit_min)
-            now = datetime.now().time()
+            now = (self.event_time or datetime.now()).time()
             
             # Convert to minutes for comparison
             exit_minutes = exit_hour * 60 + exit_min
             now_minutes = now.hour * 60 + now.minute
             
-            return (exit_minutes - now_minutes) <= 15 and now_minutes < exit_minutes
+            return (exit_minutes - now_minutes) <= 15
         except Exception:
             return False
     
@@ -192,6 +203,7 @@ class RiskEngine:
         """Record trade closing with P&L"""
         self.open_positions = max(0, self.open_positions - 1)
         self.daily_pnl += pnl
+        self.capital = round(self.capital + pnl, 2)
         logger.info(f"Trade closed: P&L ₹{pnl:.2f}, Daily P&L ₹{self.daily_pnl:.2f}")
     
     def get_status(self) -> dict:

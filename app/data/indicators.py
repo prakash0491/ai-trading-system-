@@ -49,7 +49,7 @@ class TechnicalIndicators:
         df["price_vs_ema50"] = (df["close"] - df["ema_50"]) / df["ema_50"]
         
         # EMA crossover signal
-        df["ema_crossover"] = np.where(df["ema_20"] > df["ema_50"], 1, -1)
+        df["ema_crossover"] = np.sign(df["ema_20"] - df["ema_50"])
         df["ema_crossover_change"] = df["ema_crossover"].diff()
         
         return df

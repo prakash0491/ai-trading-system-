@@ -1,279 +1,141 @@
-"""Paper trading execution engine"""
-import logging
-import csv
-import os
-from datetime import datetime
-from typing import Optional, Literal
-from dataclasses import dataclass, asdict
+"""Long-only paper fills on completed, start-labelled OHLCV bars."""
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from math import isfinite
 
-from app.config import get_settings
-from app.risk.risk_engine import RiskEngine, TradeProposal, RiskCheckResult, create_risk_engine
-from app.strategy.signal_engine import SignalResult
-
-logger = logging.getLogger(__name__)
+from app.backtesting.result import BacktestTrade
+from app.economics import Fees, money
+from app.risk.risk_engine import TradeProposal, create_risk_engine
 
 
 @dataclass
 class PaperPosition:
-    """Active paper trading position"""
-    symbol: str
-    side: Literal["LONG", "SHORT"]
-    quantity: int
-    entry_price: float
-    stop_loss: float
-    target_price: Optional[float]
     entry_time: datetime
-    entry_candle_index: int = 0
-    trade_id: str = ""
-    
-    # Metadata for logging
-    chronos_forecast: Optional[dict] = None
-    timesfm_forecast: Optional[dict] = None
-    forecast_comparison: Optional[dict] = None
-    finbert_result: Optional[dict] = None
-    system_confidence_score: float = 0.0
-    technical_indicators: Optional[dict] = None
-
-
-@dataclass
-class TradeRecord:
-    """Completed trade record for CSV logging"""
-    timestamp: str
-    symbol: str
-    timeframe: str
-    side: str
     quantity: int
     entry_price: float
-    exit_price: float
     stop_loss: float
-    target_price: Optional[float]
-    exit_reason: str
-    chronos_forecast: str
-    timesfm_forecast: str
-    forecast_agreement: str
-    finbert_sentiment: str
-    system_confidence_score: float
-    pnl: float
-    pnl_percentage: float
-    trade_status: str
+    target_price: float
+    fee: float
+    slip: float
+    signal: object
+    bars: int = 0
 
 
 class PaperTrader:
-    """Paper trading execution engine with CSV logging"""
-    
-    def __init__(self, risk_engine: Optional[RiskEngine] = None):
-        self.settings = risk_engine.settings if risk_engine else get_settings()
+    def __init__(self, risk_engine=None, fees=None):
         self.risk_engine = risk_engine or create_risk_engine()
-        self.positions: dict[str, PaperPosition] = {}
-        self.trade_counter = 0
-        self.csv_path = self.settings.TRADES_CSV
-        self._ensure_csv_exists()
-    
-    def _ensure_csv_exists(self):
-        """Create CSV file with headers if it doesn't exist"""
-        if not self.csv_path.exists():
-            self.csv_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.csv_path, 'w', newline='') as f:
-                writer = csv.writer(f)
-                writer.writerow([
-                    "timestamp", "symbol", "timeframe", "side", "quantity",
-                    "entry_price", "exit_price", "stop_loss", "target_price",
-                    "exit_reason", "chronos_forecast", "timesfm_forecast",
-                    "forecast_agreement", "finbert_sentiment",
-                    "system_confidence_score", "pnl", "pnl_percentage", "trade_status"
-                ])
-    
-    def _generate_trade_id(self) -> str:
-        self.trade_counter += 1
-        return f"T{datetime.now().strftime('%Y%m%d')}_{self.trade_counter:04d}"
-    
-    def execute_signal(self, signal: SignalResult, current_price: float) -> bool:
-        """
-        Execute a trading signal through risk engine and paper trading.
-        Returns True if trade was executed.
-        """
-        if signal.signal == "NO_TRADE":
-            logger.info(f"Signal: NO_TRADE - {signal.reason}")
-            return False
-        
-        # Determine stop loss and target based on ATR or fixed %
-        atr = signal.technical_indicators.get("atr", current_price * 0.01)
-        if atr <= 0:
-            atr = current_price * 0.01
-        
-        if signal.signal == "LONG":
-            stop_loss = current_price - (atr * 1.5)  # 1.5x ATR
-            target = current_price + (atr * 3.0)     # 3x ATR (2:1 R:R)
-        else:
-            stop_loss = current_price + (atr * 1.5)
-            target = current_price - (atr * 3.0)
-        
-        # Initial quantity (will be adjusted by risk engine)
-        initial_qty = 100  # Will be capped by risk
-        
-        # Create proposal
-        proposal = TradeProposal(
-            symbol=self.settings.SYMBOL,
-            side=signal.signal,
-            entry_price=current_price,
-            stop_loss=round(stop_loss, 2),
-            target_price=round(target, 2),
-            quantity=initial_qty,
-            confidence=signal.system_confidence_score
-        )
-        
-        # Risk check - ABSOLUTE AUTHORITY
-        risk_result = self.risk_engine.validate_proposal(proposal)
-        
-        if not risk_result.approved:
-            logger.warning(f"RISK REJECTED: {risk_result.reason}")
-            return False
-        
-        # Execute paper trade
-        position = PaperPosition(
-            symbol=self.settings.SYMBOL,
-            side=signal.signal,
-            quantity=risk_result.adjusted_quantity,
-            entry_price=current_price,
-            stop_loss=round(stop_loss, 2),
-            target_price=proposal.target_price,
-            entry_time=datetime.now(),
-            trade_id=self._generate_trade_id(),
-            chronos_forecast=signal.chronos_forecast,
-            timesfm_forecast=signal.timesfm_forecast,
-            forecast_comparison=signal.forecast_comparison,
-            finbert_result=signal.finbert_result,
-            system_confidence_score=signal.system_confidence_score,
-            technical_indicators=signal.technical_indicators
-        )
-        
-        self.positions[position.trade_id] = position
-        self.risk_engine.record_trade_open()
-        
-        logger.info(f"PAPER TRADE OPENED: {position.side} {position.quantity} {position.symbol} @ {position.entry_price:.2f} "
-                   f"SL: {position.stop_loss:.2f} Target: {position.target_price:.2f} "
-                   f"Risk: ₹{risk_result.max_risk_amount:.2f}")
-        
-        return True
-    
-    def update_positions(self, current_price: float, current_time: Optional[datetime] = None):
-        """Check and close positions based on stop loss, target, or force exit"""
-        if current_time is None:
-            current_time = datetime.now()
-        
-        # Check force exit
-        if self.risk_engine.should_force_exit(current_time):
-            self._force_close_all(current_price, current_time, "FORCE_EXIT_EOD")
+        self.settings = self.risk_engine.settings
+        if not self.settings.PAPER_TRADING:
+            raise ValueError("Paper trading only")
+        self.fees = fees or Fees()
+        self.interval = timedelta(minutes={"ONE_MINUTE": 1, "FIVE_MINUTE": 5,
+                                           "FIFTEEN_MINUTE": 15}[self.settings.TIMEFRAME])
+        self.position = self.pending = self.last_bar = None
+        self.trades, self.equity_curve, self.decisions = [], [], []
+        self.peak = self.settings.INITIAL_CAPITAL
+
+    def log(self, when, action, reason):
+        self.decisions.append(dict(timestamp=when.isoformat(), action=action, reason=reason))
+
+    def queue(self, signal):
+        """Called only after evaluating a finished bar. Never fill retroactively."""
+        when = self.last_bar + self.interval
+        if signal.signal != "LONG" or self.position or self.pending:
+            self.log(when, "SKIP", signal.reason if signal.signal != "LONG" else "busy")
             return
-        
-        # Check each position
-        to_close = []
-        for trade_id, pos in self.positions.items():
-            exit_reason = None
-            exit_price = current_price
-            
-            if pos.side == "LONG":
-                if current_price <= pos.stop_loss:
-                    exit_reason = "STOP_LOSS"
-                    exit_price = pos.stop_loss
-                elif pos.target_price and current_price >= pos.target_price:
-                    exit_reason = "TARGET_HIT"
-                    exit_price = pos.target_price
-            
-            elif pos.side == "SHORT":
-                if current_price >= pos.stop_loss:
-                    exit_reason = "STOP_LOSS"
-                    exit_price = pos.stop_loss
-                elif pos.target_price and current_price <= pos.target_price:
-                    exit_reason = "TARGET_HIT"
-                    exit_price = pos.target_price
-            
-            if exit_reason:
-                to_close.append((trade_id, exit_reason, exit_price))
-        
-        for trade_id, reason, price in to_close:
-            self._close_position(trade_id, reason, price, current_time)
-    
-    def _close_position(self, trade_id: str, reason: str, exit_price: float, exit_time: datetime):
-        """Close a position and record trade"""
-        pos = self.positions.pop(trade_id)
-        
-        # Calculate P&L
-        if pos.side == "LONG":
-            pnl = (exit_price - pos.entry_price) * pos.quantity
-        else:
-            pnl = (pos.entry_price - exit_price) * pos.quantity
-        
-        pnl_pct = (pnl / (pos.entry_price * pos.quantity)) * 100
-        
-        # Record in risk engine
-        self.risk_engine.record_trade_close(pnl)
-        
-        # Log to CSV
-        self._log_trade(TradeRecord(
-            timestamp=exit_time.isoformat(),
-            symbol=pos.symbol,
-            timeframe=self.settings.TIMEFRAME,
-            side=pos.side,
-            quantity=pos.quantity,
-            entry_price=pos.entry_price,
-            exit_price=exit_price,
-            stop_loss=pos.stop_loss,
-            target_price=pos.target_price,
-            exit_reason=reason,
-            chronos_forecast=str(pos.chronos_forecast) if pos.chronos_forecast else "N/A",
-            timesfm_forecast=str(pos.timesfm_forecast) if pos.timesfm_forecast else "N/A",
-            forecast_agreement=pos.forecast_comparison.get("forecast_agreement", "N/A") if pos.forecast_comparison else "N/A",
-            finbert_sentiment=pos.finbert_result.get("sentiment", "N/A") if pos.finbert_result else "N/A",
-            system_confidence_score=pos.system_confidence_score,
-            pnl=round(pnl, 2),
-            pnl_percentage=round(pnl_pct, 2),
-            trade_status="CLOSED"
-        ))
-        
-        logger.info(f"PAPER TRADE CLOSED: {pos.side} {pos.quantity} {pos.symbol} @ {exit_price:.2f} "
-                   f"P&L: ₹{pnl:.2f} ({pnl_pct:.2f}%) Reason: {reason}")
-    
-    def _force_close_all(self, current_price: float, current_time: datetime, reason: str):
-        """Force close all open positions"""
-        trade_ids = list(self.positions.keys())
-        for trade_id in trade_ids:
-            self._close_position(trade_id, reason, current_price, current_time)
-        logger.warning(f"FORCE CLOSED ALL POSITIONS: {reason}")
-    
-    def _log_trade(self, record: TradeRecord):
-        """Append trade record to CSV"""
-        with open(self.csv_path, 'a', newline='') as f:
-            writer = csv.writer(f)
-            writer.writerow([
-                record.timestamp, record.symbol, record.timeframe, record.side,
-                record.quantity, record.entry_price, record.exit_price,
-                record.stop_loss, record.target_price, record.exit_reason,
-                record.chronos_forecast, record.timesfm_forecast,
-                record.forecast_agreement, record.finbert_sentiment,
-                record.system_confidence_score, record.pnl, record.pnl_percentage,
-                record.trade_status
-            ])
-    
-    def get_open_positions(self) -> list[PaperPosition]:
-        """Get all open positions"""
-        return list(self.positions.values())
-    
-    def get_portfolio_value(self, current_price: float) -> float:
-        """Calculate current portfolio value including unrealized P&L"""
-        base_capital = self.settings.INITIAL_CAPITAL
-        realized_pnl = self.risk_engine.daily_pnl
-        unrealized_pnl = 0.0
-        
-        for pos in self.positions.values():
-            if pos.side == "LONG":
-                unrealized_pnl += (current_price - pos.entry_price) * pos.quantity
+        self.pending = (when, signal)
+        self.log(when, "PENDING", signal.reason)
+
+    def _enter(self, when, price, signal):
+        atr = signal.technical_indicators.get("atr")
+        if atr is None or not isfinite(atr) or atr <= 0:
+            return self.log(when, "SKIP", "invalid ATR")
+        entry = self.fees.fill(price, "BUY")
+        stop, target = money(entry - 1.5*atr), money(entry + 3*atr)
+        risk = self.risk_engine
+        budget = min(self.settings.MAX_RISK_PER_TRADE, self.settings.DAILY_LOSS_LIMIT + risk.daily_pnl)
+        qty = self.fees.quantity(entry, stop, target, risk.capital * .9, budget, 100)
+        if not qty:
+            return self.log(when, "SKIP", "cost, cash or risk")
+        check = risk.validate_proposal(TradeProposal(
+            symbol=self.settings.SYMBOL, side="LONG", entry_price=entry,
+            stop_loss=stop, target_price=target, quantity=qty,
+            confidence=signal.system_confidence_score))
+        if not check.approved or check.adjusted_quantity != qty:
+            return self.log(when, "SKIP", check.reason)
+        self.position = PaperPosition(when, qty, entry, stop, target,
+                                      self.fees.charge(entry, qty, "BUY"), entry-price, signal)
+        risk.record_trade_open()
+        self.log(when, "BUY", signal.reason)
+
+    def close(self, when, price, reason):
+        pos = self.position
+        qty = pos.quantity
+        exit_price = self.fees.fill(price, "SELL")
+        fee = self.fees.charge(exit_price, qty, "SELL")
+        costs = money(fee + pos.fee)
+        gross = money((exit_price-pos.entry_price)*qty)
+        net = money(gross-costs)
+        signal = pos.signal
+        self.trades.append(BacktestTrade(
+            entry_timestamp=pos.entry_time.isoformat(), exit_timestamp=when.isoformat(),
+            symbol=self.settings.SYMBOL, timeframe=self.settings.TIMEFRAME, side="LONG",
+            quantity=qty, entry_price=pos.entry_price, exit_price=exit_price,
+            stop_loss=pos.stop_loss, target_price=pos.target_price, exit_reason=reason,
+            pnl=net, pnl_percentage=100*net/(qty*pos.entry_price),
+            holding_minutes=int((when-pos.entry_time).total_seconds()/60),
+            chronos_forecast=signal.chronos_forecast, timesfm_forecast=signal.timesfm_forecast,
+            forecast_agreement=signal.forecast_comparison.get("forecast_agreement", "NONE"),
+            system_confidence_score=signal.system_confidence_score, transaction_costs=costs,
+            slippage=money(qty*(pos.slip+price-exit_price)), entry_fee=pos.fee,
+            exit_fee=fee, gross_pnl=gross))
+        self.risk_engine.record_trade_close(net)
+        self.position = None
+        self.log(when, "SELL", reason)
+
+    def get_portfolio_value(self, price):
+        pos = self.position
+        wealth = self.risk_engine.capital
+        if not pos:
+            return wealth
+        quote = self.fees.fill(price, "SELL")
+        return money(wealth + (quote-pos.entry_price)*pos.quantity - pos.fee
+                     - self.fees.charge(quote, pos.quantity, "SELL"))
+
+    def on_bar(self, start, bar, *, terminal=False):
+        if self.last_bar is not None and start <= self.last_bar:
+            raise ValueError("Duplicate or out-of-order paper bar")
+        end = start + self.interval
+        self.risk_engine.advance(start)
+        self.last_bar = start
+        order, self.pending = self.pending, None
+        tradable = bar.volume > 0
+        if order:
+            if tradable and order[0] == start and not self.risk_engine.should_force_exit(start):
+                self._enter(start, float(bar.open), order[1])
             else:
-                unrealized_pnl += (pos.entry_price - current_price) * pos.quantity
-        
-        return base_capital + realized_pnl + unrealized_pnl
+                self.log(start, "SKIP", "expired or untradable")
+        pos = self.position
+        if pos and tradable:
+            pos.bars += 1
+            if start.date() != pos.entry_time.date() or self.risk_engine.should_force_exit(start):
+                self.close(start, float(bar.open), "LATE_EXIT")
+            elif bar.low <= pos.stop_loss:
+                self.close(end, min(float(bar.open), pos.stop_loss), "STOP_LOSS")
+            elif bar.high >= pos.target_price:
+                self.close(end, pos.target_price, "TARGET_HIT")
+            elif self.risk_engine.should_force_exit(end):
+                self.close(end, float(bar.close), "FORCE_EXIT_EOD")
+            elif pos.bars >= self.settings.MAX_HOLDING_CANDLES:
+                self.close(end, float(bar.close), "TIMEOUT")
+            elif terminal:
+                self.close(end, float(bar.close), "END_OF_DATA")
+        equity = self.get_portfolio_value(float(bar.close))
+        self.peak = max(self.peak, equity)
+        dd = money(self.peak - equity)
+        self.equity_curve.append(dict(timestamp=end.isoformat(), equity=equity,
+                                      drawdown=dd, drawdown_pct=100*dd/self.peak))
 
 
-def create_paper_trader(risk_engine=None) -> PaperTrader:
-    """Factory function to create PaperTrader"""
+def create_paper_trader(risk_engine=None):
     return PaperTrader(risk_engine)
