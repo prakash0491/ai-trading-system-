@@ -1,5 +1,6 @@
 """Durable, replayable paper events. No authentication, order transport or polling."""
 from dataclasses import asdict
+from contextlib import nullcontext
 import json
 import math
 import sqlite3
@@ -22,20 +23,26 @@ def encode(data):
 class Journal:
     """Commit the entire event before applying it. Any error requires recovery."""
     def __init__(self, path, settings, fees, mode):
-        self.db = sqlite3.connect(path)
+        self.owned = not isinstance(path, sqlite3.Connection)
+        self.db = sqlite3.connect(path) if self.owned else path
+        # Forward capture attaches the paper file to the arrival transaction.
+        self.table = "events" if self.owned else "paper.events"
         self.book = PaperTrader(RiskEngine(settings), fees)
         self.failed = True
         self.count = 0
         self.bars = []
         try:
-            self.db.execute("PRAGMA synchronous=FULL")
-            self.db.execute("CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)")
+            if self.owned:
+                self.db.execute("PRAGMA synchronous=FULL")
+            elif not self.db.in_transaction:
+                raise ValueError("Forward capture requires an active transaction")
+            self.db.execute(f"CREATE TABLE IF NOT EXISTS {self.table} (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)")
             config = settings.model_dump(mode="json", exclude={k for k in type(settings).model_fields
                                                               if k.startswith("ANGEL_")})
             header = encode(dict(version=1, settings=config, fees=asdict(fees), mode=mode))
-            with self.db:
-                self.db.execute("INSERT OR IGNORE INTO events VALUES (0, ?)", (header,))
-            for n, payload in self.db.execute("SELECT id,payload FROM events ORDER BY id"):
+            with self._transaction():
+                self.db.execute(f"INSERT OR IGNORE INTO {self.table} VALUES (0, ?)", (header,))
+            for n, payload in self.db.execute(f"SELECT id,payload FROM {self.table} ORDER BY id"):
                 if n == 0:
                     if payload != header:
                         raise ValueError("Journal configuration changed")
@@ -46,8 +53,11 @@ class Journal:
                     self.count = n
             self.failed = False
         except Exception:
-            self.db.close()
+            self.close()
             raise
+
+    def _transaction(self):
+        return self.db if self.owned else nullcontext()
 
     def _apply(self, event):
         if "note" in event:
@@ -66,8 +76,8 @@ class Journal:
             raise RuntimeError("Journal needs recovery")
         self.failed = True
         payload = encode(event)
-        with self.db:
-            self.db.execute("INSERT INTO events VALUES (?,?)", (self.count+1, payload))
+        with self._transaction():
+            self.db.execute(f"INSERT INTO {self.table} VALUES (?,?)", (self.count+1, payload))
             self._apply(json.loads(payload))
         self.count += 1
         self.failed = False
@@ -98,4 +108,5 @@ class Journal:
         self._commit(dict(halt=when.isoformat()))
 
     def close(self):
-        self.db.close()
+        if self.owned:
+            self.db.close()
