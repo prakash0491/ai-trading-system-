@@ -52,7 +52,8 @@ class BacktestEngine:
         """Replay an append-only CSV without inventing fills at the file boundary."""
         from contextlib import closing
         from app.trading.journal import Journal
-        with closing(Journal(path, self.settings, self.fees, self.strategy_mode)) as journal:
+        with closing(Journal(path, self.settings, self.fees, self.strategy_mode,
+                             delay_bars=options.get('delay_bars', 0))) as journal:
             return self.run_modes(df, {"single": self.strategy_mode}, journal=journal,
                                   halt=halt, **options)["single"]
 
@@ -90,7 +91,8 @@ class BacktestEngine:
         if df.empty:
             raise ValueError("No market data")
         books = {name: PaperTrader(create_risk_engine(self.settings), self.fees) for name in modes}
-        if delay_bars not in (0, 1) or (journal and (delay_bars or evaluate_from)):
+        if (type(delay_bars) is not int or delay_bars not in (0, 1, 2)
+                or (journal and (journal.book.delay_bars != delay_bars or evaluate_from))):
             raise ValueError("Unsupported replay options")
         for book in books.values():
             book.delay_bars = delay_bars
@@ -101,7 +103,7 @@ class BacktestEngine:
             if len(df) < prefix or any(journal.event(row.Index, row) != saved
                                        for row, saved in zip(df.itertuples(), journal.bars)):
                 raise ValueError("Input must retain the exact journal history")
-            if halt and not journal.book.risk_engine.locked:
+            if halt and not delay_bars and not journal.book.risk_engine.locked:
                 journal.halt(journal.book.last_bar + step if prefix else df.index[0])
         features = self.indicators.calculate_all(df)
         prices = df.close.to_numpy()
@@ -111,12 +113,19 @@ class BacktestEngine:
             terminal = journal is None and i == len(df)-1
             if journal:
                 journal.bar(bar.Index, bar)
+                # A spread observed after this bar closed cannot trigger an exit at its open.
+                if halt and delay_bars:
+                    if not journal.book.risk_engine.locked:
+                        journal.halt(bar.Index + step)
+                    continue
             else:
                 for book in books.values():
                     book.on_bar(bar.Index, bar, terminal=terminal)
             if terminal or i < 49:
                 continue
             warmup = max(self.settings.CHRONOS_CONTEXT_LENGTH, self.settings.TIMESFM_CONTEXT_LENGTH)
+            if set(modes.values()) <= {'CASH', 'TECHNICAL'} and (delay_bars == 2 or (journal and delay_bars)):
+                warmup = 50
             exit_at = pd.Timestamp.combine(bar.Index.date(), time.fromisoformat(
                 self.settings.FORCE_EXIT_TIME)).tz_localize(IST)
             horizon = max(self.settings.MAX_HOLDING_CANDLES, self.settings.FORECAST_HORIZON)

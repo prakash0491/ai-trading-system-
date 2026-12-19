@@ -63,7 +63,10 @@ class ChronosForecaster:
                 values = q.cpu().numpy()
                 if values.shape != (1, horizon, 3):
                     raise ValueError("Unexpected Chronos output")
-                result = decode("chronos-2", float(x[-1]), horizon, values[0], point.cpu().numpy()[0])
+                try:
+                    result = decode("chronos-2", float(x[-1]), horizon, values[0], point.cpu().numpy()[0])
+                except ValueError:
+                    continue
                 if len(self._cache) >= 2048:
                     self._cache.pop(next(iter(self._cache)))
                 self._cache[key] = deepcopy(result)

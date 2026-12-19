@@ -150,6 +150,8 @@ def render(state, health, alerts):
     )
     if state.get("review"):
         html.append(' · <a href="review.html">Latest daily and weekly review</a>')
+    if state.get("trial"):
+        html.append(' · <a href="trial/reports/latest.html">Independent frozen trial</a>')
     html.append("</html>")
     return "".join(html)
 
@@ -157,6 +159,7 @@ def render(state, health, alerts):
 def update(directory, fleet):
     state = summary(fleet)
     state["review"] = (directory / "review.html").exists()
+    state["trial"] = (directory / "trial" / "reports" / "latest.html").exists()
     health = json.loads((directory / "health.json").read_text(encoding="utf-8"))
     alerts = fleet.db.execute("SELECT stamp,reason FROM alerts ORDER BY id DESC LIMIT 15").fetchall()
     atomic_write(directory / "portfolios.json", encode(state))

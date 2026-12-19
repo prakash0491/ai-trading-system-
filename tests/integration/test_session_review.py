@@ -71,6 +71,8 @@ def test_daily_training_and_quarantine(tmp_path, missed):
         row = dict(
             symbol="A",
             timestamp=t.isoformat(),
+            received=clock[0].isoformat(),
+            quote_time=clock[0].isoformat(),
             open=200,
             high=202,
             low=198,

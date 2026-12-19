@@ -10,7 +10,7 @@ from app.backtesting.research import interval
 from app.config import Settings
 from app.economics import money
 from app.paper_dashboard import table
-from app.paper_learning import MIN_HISTORY, analyze, forecast_errors
+from app.paper_learning import MIN_HISTORY, LearningUnavailable, analyze, forecast_errors
 from app.paper_monitor import atomic_write
 from app.paper_service import slots
 from app.paper_trial import frame
@@ -66,6 +66,12 @@ def observations(db, config, day):
         item = json.loads(body)
         if item["blocked"]:
             raise ValueError("Suspended observation stream")
+        if any(balance["halted"] for balance in item["balances"]):
+            raise ValueError("Suspended account requires reconciliation")
+        if stamp[11:16] == "15:10" and any(
+            balance["quantity"] or balance["pending"] for balance in item["balances"]
+        ):
+            raise ValueError("Unresolved end-of-session exposure")
         seen.append(stamp)
         for record in item["decisions"]:
             for model, q in record["forecasts"].items():
@@ -136,7 +142,12 @@ def daily(directory, fleet, day):
         report["paused"] = str(error)
     else:
         for name, (data, records) in samples.items():
-            report["symbols"][name] = experiment(name, data, records)
+            try:
+                report["symbols"][name] = experiment(name, data, records)
+            except LearningUnavailable as error:
+                report["paused"] = f"{name} · {error}"
+                report["symbols"].clear()
+                break
     rows = []
     notes = []
     for name, result in report["symbols"].items():

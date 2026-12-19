@@ -18,13 +18,15 @@ from threading import Event
 import pandas as pd
 
 from app.config import Settings, get_settings
+from app.backtesting.engine import BacktestEngine
+from app.forward_trial import follow_trial, initialize_trial, settings_for
+from app.forward_rules import FIRST_ALLOWED, MAX_AGE_SECONDS, check_observation
 from app.market_feed import STEP, ZONE, AngelFeed, FeedError, LoginError
 from app.paper_monitor import atomic_write
 from app.paper_trial import now, policy
 from app.trading.journal import encode
 
-FIRST_ALLOWED = "2026-11-14"
-TIMEOUT = pd.Timedelta(seconds=30)
+TIMEOUT = pd.Timedelta(seconds=MAX_AGE_SECONDS)
 
 
 def read_calendar(path):
@@ -71,7 +73,7 @@ def slots(day):
     return pd.date_range(opening(day), periods=72, freq=STEP)
 
 
-def plan(calendar, symbols, clock, history=None, models=False):
+def plan(calendar, symbols, clock, history=None, models=False, trial_mode=None):
     dates = read_calendar(calendar)
     warmup = read_calendar(history) if history else []
     if opening(dates[0]) < clock or (warmup and warmup[-1] >= str(clock.date())):
@@ -86,6 +88,11 @@ def plan(calendar, symbols, clock, history=None, models=False):
         raise ValueError("Use one to five instruments per service")
     AngelFeed(instruments)
     config = dict(dates=dates, history=warmup, instruments=instruments, models=models)
+    if trial_mode is not None:
+        if trial_mode not in BacktestEngine.ALL_MODES:
+            raise ValueError("Unknown paper strategy")
+        settings_for(config)
+        config["trial_mode"] = trial_mode
     return dict(config, code=fingerprint(config))
 
 
@@ -99,6 +106,8 @@ def fingerprint(config):
 
 def create(directory, config):
     directory.mkdir(parents=True, exist_ok=False)
+    if config.get("trial_mode"):
+        initialize_trial(directory, config)
     with closing(sqlite3.connect(directory / "observations.sqlite")) as db, db:
         db.execute("CREATE TABLE config (body TEXT NOT NULL)")
         db.execute("INSERT INTO config VALUES (?)", (encode(config),))
@@ -170,12 +179,12 @@ class Collector:
             self.last_write = time.monotonic()
         self.last_status = state
 
-    def store(self, rows, kind):
+    def store(self, rows, kind, receipt=None):
         batch = []
         for row in rows:
             key = row["timestamp"], row["symbol"]
             if key not in self.seen:
-                payload = dict(row, received=self.clock().isoformat())
+                payload = dict(row, received=(receipt or self.clock()).isoformat())
                 batch.append((*key, kind, encode(payload)))
         with self.db:
             self.db.executemany("INSERT INTO bars VALUES (?,?,?,?)", batch)
@@ -233,7 +242,15 @@ class Collector:
             return 0
         try:
             row = self.feed.completed(symbol, stamp, self.clock)
-        except FeedError:
+            if (
+                row.get("symbol") != symbol
+                or row.get("timestamp") != stamp.isoformat()
+                or not row.get("quote_time")
+            ):
+                raise FeedError("Observation identity mismatch")
+            receipt = self.clock()
+            check_observation(row, stamp, receipt)
+        except (FeedError, ValueError, KeyError, TypeError):
             self.retry_at = time.monotonic() + 1
             self.health("waiting for closed candle and fresh quote", True)
             # Allow other symbols to meet the same deadline.
@@ -243,7 +260,7 @@ class Collector:
                 i += 1
             self.pending.insert(i, (stamp, symbol))
             return 0
-        self.store([row], "observed")
+        self.store([row], "observed", receipt)
         self.pending.pop(0)
         self.failures = 0
         self.health("recorded")
@@ -275,10 +292,16 @@ def process_portfolios(directory, done, clock=now):
         fleet = Fleet(db, config, clock)
         alerts = Alerts(db, directory)
         if config["models"]:
-            for adapter in (fleet.signals.chronos, fleet.signals.timesfm):
-                if not adapter.load_model():
-                    alerts.record("Local forecast model unavailable")
-                    raise RuntimeError("Preload of local model failed")
+            try:
+                import torch
+
+                torch.set_num_threads(min(8, torch.get_num_threads()))
+            except ImportError:
+                fleet.signals.unavailable.update(("chronos", "timesfm"))
+            for name in ("chronos", "timesfm"):
+                if name in fleet.signals.unavailable or not getattr(fleet.signals, name).load_model():
+                    alerts.record(f"Local forecast model unavailable: {name}")
+                    fleet.signals.unavailable.add(name)
         refreshed = 0.0
         reviewed = None
         while True:
@@ -319,10 +342,18 @@ def serve(directory):
         feed = AngelFeed(config["instruments"])
         worker = Collector(directory, db, config, feed)
         done = Event()
-        with ThreadPoolExecutor(max_workers=1) as executor:
+        trial_done = Event()
+        with ThreadPoolExecutor(max_workers=2) as executor:
             analysis = executor.submit(process_portfolios, directory, done)
+            trial = (
+                executor.submit(follow_trial, directory, config, trial_done)
+                if config.get("trial_mode")
+                else None
+            )
             try:
                 while not analysis.done():
+                    if trial and trial.done():
+                        trial.result()
                     delay = worker.tick()
                     if delay is None:
                         break
@@ -330,7 +361,13 @@ def serve(directory):
                         time.sleep(delay)
             finally:
                 feed.close()
-                done.set()
+                trial_done.set()
+                try:
+                    # Flush trial reports and alerts before the final dashboard write.
+                    if trial:
+                        trial.result()
+                finally:
+                    done.set()
             analysis.result()
 
 
@@ -376,9 +413,16 @@ def main():
     parser.add_argument("--history", type=Path)
     parser.add_argument("--instrument", action="append")
     parser.add_argument(
+        "--trial-mode",
+        choices=BacktestEngine.ALL_MODES,
+        help="At initialization, bind an independent trial for SYMBOL and SYMBOL_TOKEN",
+    )
+    parser.add_argument(
         "--models", action="store_true", help="Evaluate locally pinned models in paper accounts"
     )
     args = parser.parse_args()
+    if args.trial_mode and args.action != "init":
+        parser.error("--trial-mode must be frozen during init")
     directory = args.directory
     if args.action == "calendar":
         if not all((args.holidays, args.from_date, args.to_date)):
@@ -387,7 +431,10 @@ def main():
     elif args.action == "init":
         if not args.calendar or not args.instrument:
             parser.error("Supply --calendar and --instrument SYMBOL=TOKEN")
-        create(directory, plan(args.calendar, args.instrument, now(), args.history, args.models))
+        create(
+            directory,
+            plan(args.calendar, args.instrument, now(), args.history, args.models, args.trial_mode),
+        )
     elif args.action == "watch":
         supervise(directory)
     elif args.action == "start":

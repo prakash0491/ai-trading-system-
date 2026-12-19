@@ -1,6 +1,6 @@
 # Continuous paper monitoring
 
-This is an opt-in local simulation. It has no order transport. Starting the worker requests market data. Initialization, replay and tests need no broker login. The service is separate from the frozen trial in `app.paper_trial`. These experiments do not qualify as independent trial sessions. They provide no evidence of profitability on their own.
+This is an opt-in local simulation. Starting the worker requests market data. Initialization, replay and tests need no broker login. The portfolio experiments are exploratory. Only a separately initialized frozen trial can collect independent forward evidence.
 
 ## Prepare offline
 
@@ -28,6 +28,8 @@ $desk = "paper-output/desk"
 
 Optional initialization flags
 
+- `--trial-mode CASH` enables an independent, observation-only trial under `$desk/trial`. To test a predeclared strategy, supply its mode at initialization. The paper trial reads SYMBOL and SYMBOL_TOKEN from the process settings (defaults RELIANCE and 2885). Match the verified watchlist entry and freeze the intended starting capital, risk limits and model revisions before initialization. The trial uses its own settings and a single five-minute symbol. The program rejects the wrong token or a change of source. Leave the flag out for ordinary exploratory monitoring.
+
 - `--history paper-output/history.txt` supplies an earlier reviewed list of completed dates strictly before today. Only five-minute feature history is fetched during warm-up. Warm-up never counts toward learning, P&L or trial evidence. Allow time before the first session. Incomplete warm-up stops being fetched near the opening. Never substitute historical prices for a missed forward quote.
 - `--models` adds both locally pinned forecast models and their combinations. Verify local weights and inference latency first. The default uses technical signals only. This flag does not run a Phase 6 study.
 
@@ -50,6 +52,14 @@ No worker is registered on installation. Use a trusted local environment for ANG
 - `halt` latches a stop on new paper entries at the next synchronized batch. It never resumes a paused feed. Unfilled entries are cancelled and existing positions require executable observations to close. Check for unresolved exposure. Preserve all evidence and initialize a fresh directory after investigating a halt, changed source, settings or calendar. Do not remove halt flags or edit SQLite.
 - Observe `health.json`, `dashboard.html`, `portfolios.json`, `notifications.json` and the SQLite ledger locally. The dashboard refreshes every 15 seconds. A heartbeat older than 45 seconds may indicate a stopped worker. Check the latest processed bar separately. Local alerts cannot reach you if the computer is offline.
 - External messages are disabled by default. Optional SMTP over TLS on port 465 requires explicit `PAPER_ENABLE_EMAIL=yes` and PAPER_SMTP_HOST, PAPER_SMTP_USER, PAPER_SMTP_PASSWORD, PAPER_EMAIL_FROM and PAPER_EMAIL_TO. Only alert counts are sent. Failures remain queued for another attempt after five minutes. Leave email disabled unless approved.
+
+## Reconciliation and timing
+
+The optional trial receives newly observed bars directly through a separate reader. It records its own receipt time, decisions, costs and ledger in `trial/trial.sqlite` and `trial/paper.sqlite`. Its report is `trial/reports/latest.html`. Warm-up and shadow decisions never count. A stale or missing observation, a changed earlier observation or an unavailable required model interrupts the trial. Preserve the directory and review exposures. Start a fresh trial after correcting the cause. Rebuild evidence with `python -m app.paper_monitor paper-output/desk/trial --publish` under the same environment. An interruption or a suspended account blocks qualification.
+
+For a 09:15–09:20 bar arriving at 09:20:03, the first modeled forward entry is 09:25. The stressed trial and stressed learner use 09:30 plus double the slippage. Scheduled entries already due at a completed bar's open are processed before an alert discovered at that bar's close. Equal scores prefer a narrower relative spread and then higher traded value. The final tie uses symbol order.
+
+Forward costs include the NSE investor protection charge of 0.0000001% per side. Verify the complete rate schedule and account-specific rounding against the broker before interpreting performance. [Brokerage](https://www.angelone.in/support/charges-and-cashbacks/brokerage-charges) · [Transaction charges](https://www.angelone.in/exchange-transaction-charges)
 
 ## Interpret results
 

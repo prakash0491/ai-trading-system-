@@ -57,3 +57,47 @@ def test_cached_horizons_and_model_failure():
     out = s.evaluate("X", 5)
     assert "chronos" in out["unavailable"]
     assert "CHRONOS_TIMESFM" not in out["signals"]
+
+
+def test_independent_batch_endpoints_and_model_failure():
+    s = Signals(["A", "B"], True)
+    stamps = pd.date_range("2030-01-07 09:15", periods=512, freq="5min", tz="Asia/Kolkata")
+    keys = list(s.series)
+    for i, key in enumerate(keys):
+        s.series[key].extend((stamp, candle(100 + i)) for stamp in stamps)
+
+    def forecasts(inputs, length):
+        assert length == 12 and len(inputs) == 8
+        return [
+            decode(
+                "test",
+                x[-1],
+                length,
+                np.array([[x[-1] + j - 1, x[-1] + j, x[-1] + j + 1] for j in range(1, 13)]),
+                x[-1] + np.arange(1, 13),
+            )
+            for x in inputs
+        ]
+
+    s.chronos.forecast_batch = Mock(side_effect=forecasts)
+    s.timesfm.forecast_batch = Mock(side_effect=forecasts)
+    for i, row in enumerate(s.evaluate_batch(keys)):
+        n = 60 // row["minutes"]
+        assert row["forecasts"]["chronos"]["median"] == 101 + i + n
+        assert row["signals"]["TIMESFM_ONLY"]["timesfm_forecast"]["prediction_length"] == n
+        assert set(row["signals"]) == set(MODES)
+    assert s.chronos.forecast_batch.call_count == s.timesfm.forecast_batch.call_count == 1
+    s.chronos.forecast_batch = Mock(side_effect=TimeoutError())
+    for row in s.evaluate_batch(keys):
+        assert set(row["signals"]) == {"TECHNICAL", "TIMESFM_ONLY"}
+        assert row["unavailable"] == ["chronos"]
+
+
+def test_bad_timesfm_row_isolated():
+    s = Signals(["A", "B"], True)
+    data = np.array([[[103.0, 99.0, 100.0, 101.0, 102.0, 103.0, 104.0, 105.0, 106.0, 107.0]]] * 2)
+    data[0, 0, 1] = np.nan
+    s.timesfm.model = Mock()
+    s.timesfm.model.forecast.return_value = (data[:, :, 5], data)
+    a, b = s.timesfm.forecast_batch([[101.0, 102.0], [100.0, 101.0]], 1)
+    assert a is None and b["last_price"] == 101.0

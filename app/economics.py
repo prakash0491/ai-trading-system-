@@ -22,6 +22,12 @@ class Fees:
     stamp_duty: float = 0.003
     regulatory: float = 0.0001
     slippage_percent: float = 0.05
+    ipft: float = 0.0  # Legacy historical schedule omitted the NSE investor protection charge.
+
+    @classmethod
+    def forward(cls):
+        """NSE equity intraday paper tariff, charged per simulated side."""
+        return cls(ipft=0.0000001)
 
     def __post_init__(self):
         if not all(isfinite(v) and v >= 0 for v in vars(self).values()):
@@ -40,14 +46,16 @@ class Fees:
             raise ValueError("Invalid price")
         unit = D(str(price)) * qty / 100
         brokerage = min(D(str(self.maximum)), max(D(str(self.minimum)), unit * D(str(self.brokerage))))
-        taxable = brokerage + unit * (D(str(self.exchange_charges)) + D(str(self.regulatory)))
+        taxable = brokerage + unit * (D(str(self.exchange_charges)) + D(str(self.regulatory))
+                                      + D(str(self.ipft)))
         levy = self.stamp_duty if side == "BUY" else self.stt
         return money(taxable * (1 + D(str(self.gst))/100) + unit * D(str(levy)))
 
     def fill(self, price, side):
         if side not in ("BUY", "SELL"):
             raise ValueError("Invalid side")
-        return money(price * (1 + (1 if side == "BUY" else -1) * self.slippage_percent / 100))
+        offset = D(str(self.slippage_percent)) / 100
+        return money(D(str(price)) * (1 + offset if side == "BUY" else 1 - offset))
 
     def quantity(self, entry, stop, target, cash, budget, limit, gap_percent=0.1):
         """Largest feasible whole quantity at an already slipped entry. Long only."""

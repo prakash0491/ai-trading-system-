@@ -22,12 +22,16 @@ def encode(data):
 
 class Journal:
     """Commit the entire event before applying it. Any error requires recovery."""
-    def __init__(self, path, settings, fees, mode):
+    def __init__(self, path, settings, fees, mode, *, delay_bars=0):
+        if type(delay_bars) is not int or delay_bars not in (0, 1, 2):
+            raise ValueError('Unsupported entry delay')
         self.owned = not isinstance(path, sqlite3.Connection)
         self.db = sqlite3.connect(path) if self.owned else path
         # Forward capture attaches the paper file to the arrival transaction.
         self.table = "events" if self.owned else "paper.events"
         self.book = PaperTrader(RiskEngine(settings), fees)
+        # Set timing before replaying any persisted pending order.
+        self.book.delay_bars = delay_bars
         self.failed = True
         self.count = 0
         self.bars = []
@@ -39,7 +43,12 @@ class Journal:
             self.db.execute(f"CREATE TABLE IF NOT EXISTS {self.table} (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)")
             config = settings.model_dump(mode="json", exclude={k for k in type(settings).model_fields
                                                               if k.startswith("ANGEL_")})
-            header = encode(dict(version=1, settings=config, fees=asdict(fees), mode=mode))
+            metadata = dict(version=1, settings=config, fees=asdict(fees), mode=mode)
+            if not fees.ipft:
+                metadata["fees"].pop("ipft")  # Preserve the original zero-delay journal format.
+            if delay_bars:
+                metadata.update(version=2, delay_bars=delay_bars)
+            header = encode(metadata)
             with self._transaction():
                 self.db.execute(f"INSERT OR IGNORE INTO {self.table} VALUES (0, ?)", (header,))
             for n, payload in self.db.execute(f"SELECT id,payload FROM {self.table} ORDER BY id"):

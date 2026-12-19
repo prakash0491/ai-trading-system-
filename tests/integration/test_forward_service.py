@@ -90,6 +90,7 @@ def test_forward_blocks(tmp_path, reason):
     db = sqlite3.connect(directory / "observations.sqlite")
     timestamp = start + STEP
     row = FakeFeed().completed("A", start, lambda: timestamp)
+    row["received"] = timestamp.isoformat()
     if reason == "wide quote":
         row["ask"] = 670
     if reason == "late decision":
@@ -103,3 +104,40 @@ def test_forward_blocks(tmp_path, reason):
     assert all(b.halted == reason and not b.book.pending for b in fleet.books)
     assert db.execute("SELECT reason FROM alerts").fetchone()[0] == reason
     db.close()
+
+
+def test_slow_inference_keeps_hard_limit(tmp_path, monkeypatch):
+    path = tmp_path / "dates"
+    path.write_text("2030-01-07")
+    start = service.opening("2030-01-07")
+    config = service.plan(path, ["A=1"], start)
+    root = tmp_path / "desk"
+    service.create(root, config)
+    db = sqlite3.connect(root / "observations.sqlite")
+    clock = lambda: start + STEP + pd.Timedelta(seconds=1)
+    worker = service.Collector(root, db, config, FakeFeed(), clock)
+    worker.tick()
+    ticks = iter([100.0, 105.001])
+    monkeypatch.setattr("app.paper_portfolio.perf_counter", lambda: next(ticks))
+    fleet = Fleet(db, config, clock)
+    assert fleet.scan()
+    assert all(account.halted == "slow inference" for account in fleet.books)
+    db.close()
+
+
+def test_model_preload_failure_does_not_stop_technical_accounts(tmp_path, monkeypatch):
+    monkeypatch.delenv("PAPER_ENABLE_EMAIL", raising=False)
+    path = tmp_path / "dates"
+    path.write_text("2030-01-07")
+    start = service.opening("2030-01-07")
+    config = service.plan(path, ["A=1"], start, models=True)
+    root = tmp_path / "desk"
+    service.create(root, config)
+    monkeypatch.setattr("app.paper_signals.ChronosForecaster.load_model", lambda self: False)
+    monkeypatch.setattr("app.paper_signals.TimesFMForecaster.load_model", lambda self: True)
+    done = Event()
+    done.set()
+    service.process_portfolios(root, done)
+    status = json.loads((root / "portfolios.json").read_text())
+    assert len(status["books"]) == 80
+    assert "unavailable: chronos" in (root / "dashboard.html").read_text(encoding="utf-8")

@@ -98,10 +98,16 @@ def test_feed_outage_and_pause(setup):
     assert w.feed.calls == 1 and w.failures == 0
 
 
-def test_warmup_is_quarantined(setup):
-    w, clock = setup
-    w.history = [("2030-01-04", "RELIANCE")]
-    clock[0] = FIRST - pd.Timedelta(hours=1)
+def test_warmup_is_quarantined(tmp_path):
+    calendar = tmp_path / "dates"
+    calendar.write_text(DAY)
+    history = tmp_path / "history"
+    history.write_text("2030-01-04")
+    root = tmp_path / "warmup"
+    config = service.plan(calendar, ["RELIANCE=2885"], FIRST, history)
+    service.create(root, config)
+    db = sqlite3.connect(root / "observations.sqlite")
+    w = service.Collector(root, db, config, Source(), lambda: FIRST - pd.Timedelta(hours=1))
     w.tick()
     assert w.db.execute("SELECT count(*) FROM bars WHERE kind='warmup'").fetchone()[0] == 72
     assert len(w.pending) == 72
@@ -111,6 +117,7 @@ def test_warmup_is_quarantined(setup):
     done.set()
     service.process_portfolios(w.directory, done)
     assert not (w.directory / "daily").exists()
+    db.close()
 
 
 def test_configuration_change_is_rejected(setup):
@@ -163,3 +170,19 @@ def test_failed_login_pauses_instead_of_repeated_attempts(setup):
     assert (worker.directory / "PAUSE").exists()
     assert worker.tick() == 2
     assert worker.feed.calls == 0
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [dict(symbol="WRONG"), dict(quote_time=None), dict(quote_time=FIRST.isoformat()), dict(volume=0)],
+)
+def test_corrupt_feed_never_becomes_an_observation(setup, bad):
+    worker, clock = setup
+    clock[0] = END + pd.Timedelta(seconds=2)
+    original = worker.feed.completed
+    worker.feed.completed = lambda *args: dict(original(*args), **bad)
+    worker.tick()
+    assert not worker.seen
+    clock[0] = END + pd.Timedelta(seconds=31)
+    worker.tick()
+    assert worker.db.execute("SELECT kind FROM bars").fetchone() == ("missed",)

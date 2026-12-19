@@ -11,6 +11,17 @@ def test_minimum_makes_example_infeasible():
     assert f.quantity(100, 99, 120, 1000, 2.5, 8) == 0
 
 
+def test_forward_tariff_and_decimal_slippage():
+    fees = Fees.forward()
+    assert fees.ipft == 0.0000001
+    # INR 10,000 turnover: brokerage 10, transaction/SEBI/IPFT 0.317,
+    # GST 1.85706 and stamp duty 0.30 or sell STT 2.50.
+    assert fees.charge(500,20,"BUY") == 12.47
+    assert fees.charge(500,20,"SELL") == 14.67
+    assert fees.fill(90, "BUY") == 90.05
+    assert fees.fill(90, "SELL") == 89.96
+
+
 def test_tariff_and_rounding():
     f = Fees(stt=0, exchange_charges=0, stamp_duty=0, gst=0, regulatory=0)
     assert [f.charge(p, 10, "BUY") for p in (100, 1000, 3000)] == [5, 10, 20]

@@ -10,8 +10,9 @@ from dataclasses import dataclass
 
 import pandas as pd
 
+from app.forward_rules import FIRST_ALLOWED, MAX_AGE_SECONDS, MAX_QUOTE_SECONDS, STEP
+
 ZONE = "Asia/Kolkata"
-STEP = pd.Timedelta(minutes=5)
 LOGIN = "/rest/auth/angelbroking/user/v1/loginByPassword"
 RENEW = "/rest/auth/angelbroking/jwt/v1/generateTokens"
 CANDLES = "/rest/secure/angelbroking/historical/v1/getCandleData"
@@ -215,7 +216,7 @@ class AngelFeed:
 
     def candles(self, symbol, start, end):
         if (
-            start.tz_convert(ZONE).date().isoformat() < "2026-11-14"
+            start.tz_convert(ZONE).date().isoformat() < FIRST_ALLOWED
             or start > end
             or start.date() != end.date()
         ):
@@ -269,7 +270,7 @@ class AngelFeed:
 
     def completed(self, symbol, start, clock):
         cutoff = start + STEP
-        if not 0 <= (clock() - cutoff).total_seconds() <= 30:
+        if not 0 <= (clock() - cutoff).total_seconds() <= MAX_AGE_SECONDS:
             raise FeedError("Outside capture window")
         row = self.candles(symbol, start, start).get(start)
         quote = self.quotes.get(self.instruments[symbol])
@@ -278,9 +279,9 @@ class AngelFeed:
             row is None
             or quote is None
             or quote.timestamp < cutoff
-            or not 0 <= (arrival - quote.timestamp).total_seconds() <= 10
+            or not 0 <= (arrival - quote.timestamp).total_seconds() <= MAX_QUOTE_SECONDS
         ):
             raise FeedError("Missing candle or stale quote")
-        if (arrival - cutoff).total_seconds() > 30:
+        if (arrival - cutoff).total_seconds() > MAX_AGE_SECONDS:
             raise FeedError("Late candle")
         return dict(row, bid=quote.bid, ask=quote.ask, quote_time=quote.timestamp.isoformat())

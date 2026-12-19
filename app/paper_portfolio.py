@@ -9,6 +9,13 @@ import pandas as pd
 
 from app.config import Settings
 from app.economics import Fees, money
+from app.forward_rules import (
+    ENTRY_DELAY,
+    MAX_AGE_SECONDS,
+    MAX_LATENCY_MS,
+    MAX_SPREAD_BP,
+    check_observation,
+)
 from app.market_feed import STEP
 from app.paper_signals import Signals, accounts
 from app.paper_trial import now
@@ -37,9 +44,9 @@ class Portfolio:
             MAX_HOLDING_CANDLES=12,
             FORCE_EXIT_TIME="15:00",
         )
-        self.book = PaperTrader(RiskEngine(settings), Fees())
+        self.book = PaperTrader(RiskEngine(settings), Fees.forward())
         # A completed bar arrives after the next open. Give orders a full bar to arrive.
-        self.book.delay_bars = 1
+        self.book.delay_bars = ENTRY_DELAY
         self.symbol = None
         self.halted = None
         self.max_dd = 0.0
@@ -57,15 +64,17 @@ class Portfolio:
                 blocked = blocked or "invalid model signal"
         if blocked and not self.halted:
             self.halted = blocked
-            book.pending = None
-            if not book.position:
+            # An order already due at this bar's open predates the blocking observation.
+            if book.pending and book.pending[0] > stamp:
+                book.pending = None
+            if not book.position and not book.pending:
                 self.symbol = None
                 book.halt(stamp + STEP)
-        if self.halted and not book.position:
+        if self.halted and not book.position and not book.pending:
             return
         if self.symbol and self.symbol not in rows:
             self.halted = "missing held quote"
-            book.halt(stamp)
+            book.halt(stamp + STEP)
             return
         if not rows:
             return
@@ -87,7 +96,7 @@ class Portfolio:
         if book.position or book.pending:
             return
         self.symbol = None
-        if self.halted or (stamp + 14 * STEP).strftime("%H:%M") > "15:00":
+        if self.halted or (stamp + (1 + ENTRY_DELAY + 12) * STEP).strftime("%H:%M") > "15:00":
             return
         candidates = []
         for record in decisions:
@@ -98,10 +107,16 @@ class Portfolio:
                 continue
             name = record["symbol"]
             if name in rows:
-                candidates.append((-signal["system_confidence_score"], name, signal))
+                # Compare eligible signals using information available at submission.
+                # Technical signals all have the same score. Prefer tighter spreads,
+                # then greater traded value, before the final stable symbol tie.
+                quote = rows[name]
+                spread = (quote["ask"] - quote["bid"]) / (quote["ask"] + quote["bid"])
+                turnover = quote["close"] * quote["volume"]
+                candidates.append((-signal["system_confidence_score"], spread, -turnover, name, signal))
         if not candidates:
             return
-        _, symbol, signal = min(candidates, key=lambda item: item[:2])
+        *_, symbol, signal = min(candidates, key=lambda item: item[:-1])
         book.settings = book.settings.model_copy(update={"SYMBOL": symbol})
         book.queue(SignalResult(**signal))
         if book.pending:
@@ -143,12 +158,20 @@ class Fleet:
         self.last = ""
         self.latest = []
         self.history_digest = sha256()
+        self.decision_digest = sha256()
+        self.processed = 0
         self.replayed = 0
         with db:
             db.execute("CREATE TABLE IF NOT EXISTS batches(stamp TEXT PRIMARY KEY, body TEXT NOT NULL)")
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS checkpoint(id INTEGER PRIMARY KEY, digest TEXT NOT NULL)"
+            )
         self.scan(replay_only=True)
         if self.replayed != db.execute("SELECT count(*) FROM batches").fetchone()[0]:
             raise ValueError("Unmatched or missing observations in decision ledger")
+        head = db.execute("SELECT digest FROM checkpoint WHERE id=1").fetchone()
+        if (head or self.replayed) and head != (self.decision_digest.hexdigest(),):
+            raise ValueError("Decision checkpoint changed or truncated")
 
     def scan(self, replay_only=False, halt=False):
         new = False
@@ -169,11 +192,31 @@ class Fleet:
             existing = self.db.execute("SELECT body FROM batches WHERE stamp=?", (key,)).fetchone()
             if replay_only and not warmup and not existing:
                 break
+            if warmup:
+                if key[:10] not in self.config["history"]:
+                    raise ValueError("Unexpected warm-up day")
+            else:
+                day, index = divmod(self.processed, 72)
+                if (
+                    day >= len(self.config["dates"])
+                    or key[:10] != self.config["dates"][day]
+                    or stamp != stamp.normalize() + pd.Timedelta(hours=9, minutes=15) + index * STEP
+                ):
+                    raise ValueError("Out-of-sequence forward batch")
+                self.processed += 1
             rows = {}
             ready = []
             for symbol, (kind, row) in batch.items():
+                if row.get("timestamp") != key or row.get("symbol") != symbol:
+                    raise ValueError("Observation metadata changed")
+                if not warmup and kind not in ("missed", "observed"):
+                    raise ValueError("Invalid observation type")
                 if kind == "missed":
                     continue
+                if not warmup:
+                    if not row.get("quote_time") or not row.get("received"):
+                        raise ValueError("Missing observation timestamps")
+                    check_observation(row, stamp, pd.Timestamp(row["received"]))
                 rows[symbol] = row
                 ready.extend((symbol, n) for n in self.signals.append(stamp, symbol, row))
             if warmup:
@@ -188,7 +231,7 @@ class Fleet:
             else:
                 started = perf_counter()
                 bad_quote = any(
-                    20000 * (row["ask"] - row["bid"]) / (row["ask"] + row["bid"]) > 10
+                    20000 * (row["ask"] - row["bid"]) / (row["ask"] + row["bid"]) > MAX_SPREAD_BP
                     for row in rows.values()
                 )
                 blocked = "manual halt" if halt else None
@@ -198,12 +241,16 @@ class Fleet:
                     blocked = "wide quote"
                 decisions = []
                 if not blocked and (stamp + STEP).strftime("%H:%M") <= "14:00":
-                    decisions = [self.signals.evaluate(symbol, n) for symbol, n in ready]
+                    decisions = self.signals.evaluate_batch(ready)
                 elapsed = (perf_counter() - started) * 1000
                 completed = self.clock()
-                if completed < stamp + STEP or completed > stamp + STEP + pd.Timedelta(seconds=30):
+                if (
+                    completed < stamp + STEP
+                    or completed > stamp + STEP + pd.Timedelta(seconds=MAX_AGE_SECONDS)
+                    or any(completed < pd.Timestamp(row["received"]) for row in rows.values())
+                ):
                     blocked = blocked or "late decision"
-                if elapsed > 5000:
+                if elapsed > MAX_LATENCY_MS:
                     blocked = blocked or "slow inference"
                 item = dict(
                     input=digest,
@@ -220,10 +267,17 @@ class Fleet:
                 if encode(item["balances"]) != encode(balances):
                     raise ValueError("Portfolio replay mismatch")
                 self.replayed += 1
+                self.decision_digest.update(existing[0].encode())
             else:
                 item["balances"] = balances
+                payload = encode(item)
+                self.decision_digest.update(payload.encode())
                 with self.db:
-                    self.db.execute("INSERT INTO batches VALUES (?,?)", (key, encode(item)))
+                    self.db.execute("INSERT INTO batches VALUES (?,?)", (key, payload))
+                    self.db.execute(
+                        "INSERT OR REPLACE INTO checkpoint VALUES (1,?)",
+                        (self.decision_digest.hexdigest(),),
+                    )
                     issues = set()
                     if item["blocked"]:
                         issues.add(item["blocked"])

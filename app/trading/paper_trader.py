@@ -35,6 +35,7 @@ class PaperTrader:
         self.forecasts = []
         self.peak = self.settings.INITIAL_CAPITAL
         self.delay_bars = 0
+        self.halt_exit_at = None
 
     def log(self, when, action, reason):
         self.decisions.append(dict(timestamp=when.isoformat(), action=action, reason=reason))
@@ -42,6 +43,8 @@ class PaperTrader:
     def halt(self, when):
         self.risk_engine.locked = True
         self.pending = None
+        if self.position and self.halt_exit_at is None:
+            self.halt_exit_at = when + self.delay_bars * self.interval
         self.log(when, "ALERT", "halted, awaiting executable quote" if self.position else "halted")
 
     def queue(self, signal):
@@ -156,7 +159,7 @@ class PaperTrader:
         pos = self.position
         if pos and tradable:
             pos.bars += 1
-            if self.risk_engine.locked:
+            if self.risk_engine.locked and (self.halt_exit_at is None or start >= self.halt_exit_at):
                 self.close(start, float(bar.open), "RISK_HALT")
             elif start.date() != pos.entry_time.date() or self.risk_engine.should_force_exit(start):
                 self.close(start, float(bar.open), "LATE_EXIT")
@@ -172,7 +175,8 @@ class PaperTrader:
                 self.close(end, float(bar.close), "END_OF_DATA")
         equity = self.get_portfolio_value(float(bar.close))
         halted = self.risk_engine.observe(equity)
-        if halted and self.position and tradable:
+        if (halted and self.position and tradable
+                and (self.halt_exit_at is None or end >= self.halt_exit_at)):
             self.close(end, float(bar.close), "RISK_HALT")
         if self.position and not tradable:
             self.log(end, "ALERT", "unresolved position, no executable quote")

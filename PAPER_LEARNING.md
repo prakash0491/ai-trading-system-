@@ -4,6 +4,10 @@ Run from the trading checkout with its offline Python environment. Each trial fo
 
 ## Collect and inspect
 
+For direct read-only collection, see the optional `--trial-mode` in [FORWARD_SERVICE.md](FORWARD_SERVICE.md). The standalone input below accepts a timezone-aware `quote_time` for the post-close quote. An omitted quote timestamp blocks qualification. Submit all 72 bars in sequence. New trial journals include the entry delay and require a fresh directory after source or policy changes.
+
+The frozen trial, the rolling learner and its isolated opportunity labels allow one complete five-minute interval after signal cutoff before entry. Stress adds a second interval and doubles modeled slippage. The return forecast itself still targets one hour after signal cutoff. A session with no usable learning examples pauses training and preserves its trading report.
+
 Provide a text file containing one future ordinary NSE trading date per line, in ascending YYYY-MM-DD order. Create the directory before the first 09:15 bar begins. The following example uses the observation-only cash control. Use a fresh trial directory for every settings, mode, model or code revision.
 
 ```powershell

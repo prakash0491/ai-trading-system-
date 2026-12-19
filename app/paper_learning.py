@@ -9,6 +9,7 @@ import pandas as pd
 from app.backtesting.research import interval
 from app.data.indicators import TechnicalIndicators
 from app.economics import Fees, money
+from app.forward_rules import ENTRY_DELAY, STRESS_DELAY
 from app.risk.risk_engine import RiskEngine
 from app.strategy.signal_engine import SignalResult
 from app.trading.journal import encode
@@ -18,6 +19,10 @@ MIN_HISTORY = 20
 LOOKBACK = 60
 FEATURES = ('momentum', 'ema_gap', 'vwap_gap', 'range', 'rsi', 'volume', 'session')
 STEP = pd.Timedelta(minutes=5)
+
+
+class LearningUnavailable(ValueError):
+    """A complete observation stream may still lack usable learning examples."""
 
 
 def features(data):
@@ -58,11 +63,11 @@ def predict(model, values):
 
 
 def new_book(settings, stress=False):
-    fees = Fees()
+    fees = Fees.forward()
     if stress:
         fees = replace(fees, slippage_percent=2*fees.slippage_percent)
     book = PaperTrader(RiskEngine(settings), fees)
-    book.delay_bars = int(stress)
+    book.delay_bars = STRESS_DELAY if stress else ENTRY_DELAY
     return book
 
 
@@ -71,11 +76,11 @@ def isolated_outcome(settings, rows, i, signal):
     book = new_book(settings)
     book.on_bar(rows[i].Index, rows[i])
     book.queue(signal)
-    for bar in rows[i+1:i+1+settings.MAX_HOLDING_CANDLES]:
+    for bar in rows[i+1:i+1+book.delay_bars+settings.MAX_HOLDING_CANDLES]:
         book.on_bar(bar.Index, bar)
         if book.trades:
             return book.trades[0].pnl
-        if not book.position:
+        if not book.position and not book.pending:
             break
     return None
 
@@ -180,7 +185,8 @@ def session_examples(settings, rows, inputs, model, books):
         for book in books.values():
             book.on_bar(bar.Index, bar)
         cutoff = bar.Index+STEP
-        if (i+12 >= len(rows) or (cutoff+12*STEP).strftime('%H:%M') > settings.FORCE_EXIT_TIME
+        if (i+12+ENTRY_DELAY >= len(rows)
+                or (cutoff+(12+ENTRY_DELAY)*STEP).strftime('%H:%M') > settings.FORCE_EXIT_TIME
                 or bar.volume <= 0 or not np.isfinite(inputs[i]).all()):
             continue
         x = inputs[i].tolist()
@@ -195,7 +201,7 @@ def session_examples(settings, rows, inputs, model, books):
                 continue
             if name.startswith('learned') and not accept:
                 continue
-            if book.delay_bars and (cutoff+13*STEP).strftime('%H:%M') > settings.FORCE_EXIT_TIME:
+            if (cutoff+(12+book.delay_bars)*STEP).strftime('%H:%M') > settings.FORCE_EXIT_TIME:
                 continue
             if not book.position and not book.pending:
                 book.queue(signal)
@@ -245,7 +251,7 @@ def analyze(data, settings, freeze_after=None):
         examples = session_examples(settings, list(day.itertuples()), x.loc[day.index].to_numpy(),
                                     model, books)
         if not examples or any(b.position or b.pending for b in books.values()):
-            raise ValueError('No usable observations or unresolved shadow position')
+            raise LearningUnavailable('No usable observations or unresolved shadow position')
         if books:
             outcome = {k:money(b.risk_engine.capital-before[k]) for k,b in books.items()}
             results.append(dict(date=str(date.date()), version=model['version'],
