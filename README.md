@@ -1,6 +1,8 @@
 # AI Trading System • paper research only
 
-This branch replays **completed NSE cash-equity OHLCV bars** from a local CSV. It has no order endpoint, leverage, short entry or autonomous trading daemon. The old broker-polling entry point has been replaced. No broker login, TOTP or API key is needed. The legacy Angel One data adapter is outside the paper runner.
+Replay **completed NSE cash-equity OHLCV bars** from a local CSV without credentials. All positions and fills are simulated. The paper engine has no broker order endpoint, leverage or short entry.
+
+The optional [continuous paper monitor](FORWARD_SERVICE.md) adds a read-only Angel One feed, supervised collection, synchronized paper portfolios, a local dashboard and daily learning experiments. Only explicitly starting that feed needs market-data credentials. The historical replay, frozen trial and test suite remain separate.
 
 No profitable strategy has been established. The two historical backtest_results JSON files in this repository are legacy synthetic examples with known accounting problems. Do not use them for comparisons.
 
